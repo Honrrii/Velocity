@@ -1,0 +1,206 @@
+# V-001 research matrix: memory-aware execution planning, prior art and gaps
+
+- Task: V-001 (P0). Status: **draft for owner review**.
+- Date: 2026-11-25. Author: Claude Code (scheduled run).
+- Inputs: primary papers and official documentation listed in [References](#references), plus local compiler probes in `experiments/probes/V-001/`.
+- This document makes **no performance claim**. No benchmark has been run.
+
+## How to read this document: evidence labels
+
+Every substantive claim carries one label:
+
+| Label | Meaning |
+|-------|---------|
+| **[C]** | **Cited.** Stated in the referenced primary source, and the source's existence and wording were checked this session (read directly, or bibliographic details confirmed by search). |
+| **[L]** | **Locally observed** this session with `experiments/probes/V-001/run_probes.sh` (static code inspection, one toolchain version, toy kernels). Not a performance measurement. |
+| **[K]** | **Background knowledge**, not re-verified this session. Treat as *uncertain* until checked against a primary source. |
+| **[H]** | **Hypothesis or interpretation** by the Velocity project. Not established fact. |
+| **[?]** | **Unknown.** Looked for evidence and found none. |
+
+The review is deliberately narrow. It covers the systems named in the backlog (LLVM, MLIR, Rust, Halide, Futhark, Mojo) and the research lines that most directly address fusion, temporary-buffer elimination, storage reuse and scheduling. It is **not** an exhaustive survey. Known omissions are listed in [Limitations of this review](#limitations-of-this-review).
+
+## 1. Question this review serves
+
+Hypothesis V-001 (charter, unproven): jointly considering **data dependencies, memory lifetimes and execution scheduling** can improve selected numerical pipelines relative to defined conventional baselines, with less manual effort.
+
+For each system, the review asks:
+
+1. At what level of abstraction does it see the computation (scalar IR, loops, arrays or tensors, a pipeline of stages)?
+2. Does it **fuse** producer/consumer computations, and who decides (compiler heuristic, cost model, user schedule)?
+3. Does it **eliminate or reuse temporary buffers**, and what proves that safe (alias info, lifetimes, ownership, index analysis)?
+4. What **floating-point** policy does fusion or reordering respect?
+5. What does that leave open for Velocity, and what prior art already covers it?
+
+## 2. Summary matrix
+
+Labels for each cell are given in the per-system sections (section 3). This table is a compressed view.
+
+| System | Abstraction where planning happens | Producer/consumer fusion | Temporary elimination / buffer reuse | Safety information used | Who chooses the plan | CPU (x86-64) relevance | Main limitation *for Velocity's question* |
+|---|---|---|---|---|---|---|---|
+| **LLVM** | Low-level SSA IR, loops over memory | `loop-fusion` pass exists but is **not** in the default `-O3` pipeline; did not fuse the probe kernel | Did not remove a function-local heap temporary in the probe | Alias analysis, `noalias`/`restrict`, type-based aliasing | Fixed pass pipeline + heuristics | Primary | Array-level intent (lifetimes, whole-buffer producer/consumer structure) is mostly lost by the time LLVM sees the code |
+| **MLIR** | Multi-level, extensible dialects (tensor → buffer → loops → LLVM) | Available as transformations (e.g. linalg) in user-assembled pipelines | One-Shot Bufferize decides in-place vs copy; separate ownership-based deallocation pass | Value-semantics tensors before bufferization; ownership indicators for deallocation | Pipeline author / transform scripts | Yes, via LLVM | An infrastructure, not a policy: joint fusion + memory decisions must still be designed |
+| **Rust** | Source-level ownership/borrowing; codegen via LLVM | Lazy iterator chains form one loop; no fusion across materialized `collect()` | `collect()` temporary kept at `opt-level=3` in the probe | Ownership/borrowing; `&mut`/`&` lowered to LLVM `noalias` | Programmer | Primary | Ownership information feeds alias analysis but not an array-level buffer planner |
+| **Halide** | Image-processing pipelines of stages (functions over grids) | Yes, selected per stage by the **schedule** | Yes, through storage placement in the schedule (compute/store granularity) | Pure functional algorithm + bounds inference | User schedule or autoscheduler | Yes (CPU and GPU) | Domain-specific embedded DSL; pipeline-boundary buffers are user-managed; not a general ownership-typed language |
+| **Futhark** | Purely functional data-parallel arrays (nested parallelism) | Yes (compiler) | Short-circuiting writes results directly into destination memory; maps different arrays to one block | Uniqueness types + LMAD index-function non-interference proofs | Compiler | Memory work evaluated on GPUs; multicore CPU backend exists | Closest prior art for safe memory reuse; the published memory evaluation is GPU-focused |
+| **Mojo** | General-purpose language built on MLIR [R27]; ownership + ASAP destruction | [?] No automatic array-level fusion found in the docs read | ASAP destruction after last use (value lifetimes, not array-level planning) | Argument exclusivity for mutable references | Programmer (libraries) | Yes | No documented array-level joint planner found; language and toolchain fully opened only in Aug 2026 |
+
+## 3. Per-system notes
+
+### 3.1 LLVM
+
+- **[C]** LLVM is a compilation framework built around a typed, SSA-based low-level IR, designed for analysis and transformation across a program's lifetime [R1].
+- **[L]** With Ubuntu clang 18.1.3, the `loop-fusion` pass is available in `opt` but is **absent from the default `-O3` pipeline** (probe P1). `loop-distribute` (the opposite transformation) *is* listed.
+- **[L]** Two `restrict`-qualified producer/consumer loops (`b[i]=a[i]*2; c[i]=b[i]+1`) were vectorized separately at `-O3`, and were still not fused by an explicit `loop-fusion` pipeline (probe P2). **Why** the explicit pass declined was not diagnosed. Legality or canonical-form requirements are a plausible cause **[H]**.
+- **[L]** A function-local `malloc`'d temporary between two stages was **kept** by clang 18.1.3 and gcc 13.3.0 at `-O3` (probe P3). Keeping it is correct. The probe only shows that the compilers did not remove it here.
+- **[K]** Floating-point reassociation and FMA contraction are permitted per instruction via fast-math flags and front-end options (`-ffp-contract`). This determines whether fusion is bit-preserving.
+- **Relevance [H]:** LLVM is a credible **backend** (the README already names it as a candidate). The array-level facts a joint planner needs, such as "this buffer is dead after stage k" and "stage k+1 reads only a stencil window of stage k", are not first-class in LLVM IR. They would have to be computed before lowering.
+
+### 3.2 MLIR
+
+- **[C]** MLIR is reusable, extensible compiler infrastructure. It supports multiple levels of abstraction ("dialects") within one IR, to reduce the cost of building domain-specific compilers [R2].
+- **[C]** In upstream MLIR, One-Shot Bufferize allocates buffers but does not free them. A separate `-ownership-based-buffer-deallocation` pass inserts deallocations, tracking per-buffer ownership "conceptually similar to `std::unique_ptr`" [R3].
+- **[C]** Documented assumptions of that pass include: interfaces implemented correctly, loops only via structured control flow ("No explicit control-flow loops are present"; `cf.cond_br` is allowed), no pre-existing deallocation ops, and that a MemRef passed as a function argument never transfers ownership [R3].
+- **[K]** The `linalg` dialect offers elementwise fusion and tile-and-fuse transformations. Tensors have value semantics before bufferization, and bufferization decides in-place reuse versus copy.
+- **Relevance [H]:** MLIR already provides most of the *mechanism* Velocity would need: a tensor-level IR, fusion transforms, in-place bufferization and deallocation. What it does not prescribe is a *policy* that decides fusion, recomputation and buffer reuse together. Fusion and bufferization are typically separate, ordered passes. Whether that ordering loses good plans is an open question for Velocity (RQ2). Adopting MLIR is a toolchain decision requiring an ADR.
+
+### 3.3 Rust
+
+- **[C]** Rust's safety rests on ownership and borrowing. RustBelt gives a machine-checked semantic soundness proof for a realistic Rust subset and for important libraries that use `unsafe` internally [R4].
+- **[L]** rustc 1.97.0 lowers `&mut [f32]` and `&[f32]` slice parameters to LLVM `noalias` pointers (probe P4). Ownership and borrowing therefore reach LLVM as alias facts.
+- **[L]** `a.iter().map(..).collect::<Vec<_>>()` followed by a second loop **kept** the heap allocation at `opt-level=3`. A hand-chained single iterator had no allocation (probe P3).
+- **[K]** Iterator adaptors are lazy, so a chain of `map`/`zip`/`filter` compiles to one loop after inlining. Fusion across a materialized `collect()` is not performed automatically. Rust does not contract `a*b+c` into an FMA unless asked (`mul_add`).
+- **Relevance [H]:** Rust shows that ownership and exclusivity can be checked statically and passed to the optimizer, but only as *alias* facts. It does not use them to plan array-level buffer reuse across operations. That combination (ownership-typed source plus array-level memory planning) is a candidate Velocity niche, though Futhark (3.5) covers much of it in a functional setting.
+
+### 3.4 Halide
+
+- **[C]** Halide separates the *algorithm* (what each stage computes) from the *schedule* (where and when each stage is computed and stored). The schedule explicitly trades off parallelism, locality and recomputation across a pipeline of image-processing stages [R6].
+- **[C]** Adams et al.'s 2019 autoscheduler uses tree search (a beam-search variant) with a learned cost model trained on random programs. It reports schedules "on average almost twice as fast as the existing Halide autoscheduler without autotuning", and was "the first automatic scheduling algorithm to significantly outperform human experts on average" on its benchmark suite [R7].
+- **[K]** Scheduling primitives (`compute_at`, `store_at`, `compute_root`, `inline`) let intermediate stages live in small, folded or sliding-window buffers. Bounds inference computes the region of each producer that is required.
+- **[C]** Halide has a `strict_float` target feature that turns off "all non-IEEE floating-point optimization" (currently LLVM targets only) [R25]. Its *default* floating-point policy was **not** verified this session and must be pinned down before Halide is used as a baseline (V-002).
+- **Relevance [H]:** Halide is the strongest prior art for **joint fusion, storage placement and recomputation** on CPU, and its autoschedulers already automate that choice within the image-pipeline domain. Velocity should **not** claim novelty for joint fusion-and-storage scheduling of stencil pipelines as such. Any Velocity contribution must be either (a) a different domain or programming model (ownership-typed native language, non-image array programs), or (b) measurably better plans than Halide's autoscheduler on a stated workload. Halide is therefore a mandatory specialist baseline wherever the workload is expressible in it.
+
+### 3.5 Futhark
+
+- **[C]** Futhark is a purely functional, data-parallel array language. It targets GPUs and supports nested parallelism and **in-place array updates made safe by uniqueness types** [R8].
+- **[C]** Munksgaard et al. (SC22) introduce a memory representation, based on LMAD index functions, that allows a "graceful transition to an unsafe IR". That IR is then optimized to (1) mix reads and writes to the same array inside a parallel construct and (2) **map semantically different arrays to the same memory block**. The optimization the paper describes as the most important use of this representation, *array short-circuiting* (described in the body text), constructs a result directly in the memory of its destination, after proving the construction does not interfere with other uses. The work is "aimed at GPU execution", and the abstract reports 1.1×–2× impact, with results competitive to hand-written code on benchmarks such as Rodinia NW, LUD and Hotspot [R9].
+- **[C]** A 2022 project blog post states that the external SMT solver (Z3) used for the analysis was removed to avoid dependencies. As a result, the NW example did not work in the version merged at the time [R10]. Current status is [?].
+- **[C]** Futhark also has a multicore CPU backend: `futhark multicore` "translates a Futhark program to multithreaded C code" [R26]. The SC22 evaluation used only NVIDIA A100 and AMD MI100 GPUs [R9]. Whether the memory optimizations apply and pay off on the CPU backend was **not** verified.
+- **Relevance [H]:** Futhark is the **closest prior art** for *provably safe* buffer reuse from high-level array semantics, with uniqueness types playing the role that ownership would play in Velocity. Velocity must show what, if anything, it adds: CPU focus, joint rather than post-hoc memory decisions, an imperative or ownership surface language, or a different cost model. Otherwise it risks reproducing Futhark. Futhark should be a specialist baseline where feasible (requires owner approval of the dependency).
+
+### 3.6 Mojo
+
+- **[C]** Mojo's argument conventions include the default (immutable reference), `mut`, `var` (ownership), `ref`, `out` and `deinit`. Mojo "enforces *argument exclusivity* for mutable references": a mutable reference may not alias other references, except for register-passable trivial types [R11].
+- **[C]** Mojo uses an "as-soon-as-possible" (ASAP) destruction policy: "At compile time, Mojo determines the last use of each value", and destroys it then [R12].
+- **[C]** Mojo reached 1.0 in August 2026 [R13]. On 2026-08-18 the whole language, compiler and toolchain included, was open-sourced under Apache 2.0; the standard library had been opened earlier [R14, R15]. The standard library is licensed Apache 2.0 with LLVM Exceptions [R13]. Two of these reports also state that Modular, Mojo's developer, was acquired by Qualcomm [R13, R14].
+- **[C, secondary]** Mojo is described as "the first language fully built on MLIR" by an independent ORNL evaluation [R27]. This was not confirmed from a primary Modular source this session.
+- **[?]** No documentation was found (in the pages read) of an *automatic, array-level* fusion or temporary-buffer planner in the Mojo compiler. Performance work appears to be expressed by programmers and libraries. This is unverified because the compiler source was not examined.
+- **Relevance [H]:** Mojo already combines a native compiled language, ownership with exclusivity, compile-time last-use analysis and an MLIR backend, which is much of Velocity's intended surface. Velocity's differentiation cannot be "ownership + MLIR + native performance". It would have to be the **array-level joint planner** and the evidence for it. Mojo's open-sourcing (Aug 2026) makes a source-level check of this possible, and that check is recommended (see section 6).
+
+### 3.7 Related research on fusion, storage and scheduling
+
+| Work | What it contributes **[C]** unless marked | Bearing on Velocity [H] |
+|---|---|---|
+| Kennedy & McKinley, LCPC 1993 [R16] | Loop fusion and distribution to maximize parallelism and improve data locality; the abstract includes "a proof that performing fusion to maximize data locality is NP-hard". | Classical foundation; fusion legality and profitability are long-studied, and optimal fusion for locality is hard. |
+| Darte, *Parallel Computing* 2000 [R17] | Analyses the computational complexity of loop-fusion optimization problems [C]; that several formulations are NP-complete is [K] (full text not readable this session). | Optimal joint planning is unlikely to be cheap. Expect heuristics, search or restricted domains, and report planning time separately. |
+| Darte, Schreiber & Villard, lattice-based memory allocation [R18] | Modular (lattice-based) mappings that reuse memory for array elements whose live ranges do not overlap (an approach often called array contraction). | Prior art for the *storage* half of joint planning. Velocity should reuse this theory rather than reinvent it. |
+| Bondhugula et al. (Pluto), PLDI 2008 [R19] | Automatic polyhedral transformation for tiling and fusion, for parallelism and locality. | Affine-loop alternative to Halide-style scheduling; Polly brings related techniques to LLVM [K]. |
+| Mullapudi, Vasista & Bondhugula (PolyMage) [R20] | Automatic grouping, fusion and tiling of image-processing pipelines (ASPLOS 2015). | Automatic stage-grouping heuristic; an early automated alternative to hand-written Halide schedules. |
+| Chen et al. (TVM), OSDI 2018 [R21] | End-to-end compiler for deep learning, addressing "high-level operator fusion" and "memory latency hiding". | Shows cost-model-driven scheduling at scale for tensor workloads. Domain is ML operators, not general native programs. |
+| Baghdadi et al. (Tiramisu), CGO 2019 [R22] | Polyhedral compiler whose scheduling language separates algorithms, loop transformations, data layouts and communication. | Explicit data-layout and communication scheduling. User-directed rather than automatic. |
+| Palkar et al. (Weld), CIDR 2017 [R23] | Common runtime IR for fusing across data-analytics libraries [K for details]. | Fusion *across library boundaries*, a problem a native language with libraries also faces. |
+| Ikarashi et al. (Exo), PLDI 2022 [R24] | User-schedulable language for hardware accelerators ("exocompilation"). | Counterpoint design: expose the schedule to experts rather than automate it. |
+
+## 4. Candidate gaps (all **[H]**)
+
+Each gap lists the closest prior art and what would show that the gap is **not** real.
+
+**G1. Temporaries in general-purpose native code.** In mainstream native toolchains, staged array code that materializes intermediate buffers keeps them, and producer/consumer loops are not fused by default (probes P1–P3 [L]). DSLs and IR frameworks solve this inside their own domains (Halide, PolyMage, Futhark, TVM, MLIR/linalg).
+- *Closest prior art:* Halide, Futhark, MLIR bufferization.
+- *Not real if:* hand-fused C++ shows no measurable runtime or peak-memory benefit over idiomatic staged C++ on the selected workloads (RQ1). In that case there is no headroom to capture.
+
+**G2. Phase ordering of fusion and memory decisions.** Several systems decide fusion first and memory later (MLIR fusion → bufferization → deallocation; Futhark's short-circuiting is an automated pass over memory-annotated IR [R9]; that it runs *after* fusion is an inference, not stated in the paper). Halide's schedule couples them, but the user or autoscheduler must choose within Halide's model.
+- *Closest prior art:* Halide autoschedulers [R7], PolyMage [R20].
+- *Not real if:* a phase-ordered planner matches a joint planner within measurement uncertainty on all selected workloads (RQ2), or Halide's autoscheduler already matches the best plan found.
+
+**G3. Ownership as planner input, not just alias input.** Rust and Mojo statically enforce exclusivity and know last uses, but (as far as found) feed this only to alias analysis or destruction timing. Futhark's uniqueness types feed in-place updates and memory reuse, but in a purely functional, GPU-focused setting.
+- *Closest prior art:* Futhark [R8, R9]. Mojo [R11, R12] is not examined at source level.
+- *Not real if:* ownership facts enable no buffer eliminations beyond what `restrict`/`noalias` already gives LLVM on the test corpus, or Futhark's analysis already covers every corpus case (RQ3).
+
+**G4. Explicit numeric contract for planner transformations.** Fusion can change floating-point results when it enables FMA contraction across formerly separate statements, and reordering changes reduction results. A planner needs an explicit, testable policy for what it may change.
+- *Closest prior art:* per-instruction fast-math flags in LLVM [K]; Halide `strict_float` [R25].
+- *Status:* a requirement for V-002, not a research contribution by itself.
+
+## 5. Proposed falsifiable research questions
+
+Thresholds below are **proposals** for V-002 to finalize with the owner. They follow `docs/BENCHMARK_PROTOCOL.md`: medians with variability, raw data kept, compile time reported separately from run time.
+
+### RQ1 — Is there headroom? (precondition, uses V-003/V-004)
+
+*Hypothesis:* For the V-002 pipeline on x86-64, a hand-fused C++ implementation with no full-size intermediate arrays reduces **peak heap bytes** and **median runtime** relative to an idiomatic staged C++ implementation, both built at `-O3` with identical numeric semantics.
+
+- *Measurement:* peak heap bytes (deterministic, from allocation counting) and runtime distribution. Use at least two problem sizes, one fitting in last-level cache and one exceeding it.
+- *Falsified if:* for every problem size, the 95% confidence interval of the runtime ratio (staged / fused) includes 1.0 **and** the peak-memory reduction is below a threshold the owner sets. Then G1 offers no headroom on this workload, and the workload choice must be revisited before any compiler work.
+
+### RQ2 — Does joint planning beat phase-ordered planning?
+
+*Hypothesis:* On a small, fixed set of pipelines, a planner that selects fusion grouping, recomputation and buffer assignment under **one** cost model produces at least one plan with strictly lower (peak memory, runtime) than a phase-ordered planner. The phase-ordered planner fuses greedily, then assigns buffers by liveness. Equal or better results are required on the remaining pipelines.
+
+- *Measurement:* both planners emit C++ (or IR) for the same pipelines. Compare peak bytes (exact) and runtime (with confidence intervals). Report planning time separately.
+- *Falsified if:* phase-ordered plans match joint plans within measurement uncertainty on every pipeline.
+- *Additional check:* also compare to Halide's autoscheduler where the pipeline is expressible. If Halide matches the joint planner, record a negative result for novelty in that domain.
+
+### RQ3 — Does ownership information enable extra safe reuse?
+
+*Hypothesis:* For a corpus of array programs with explicit ownership and borrows (including deliberate aliasing **negative cases**), ownership and last-use facts let a planner prove in-place reuse or result short-circuiting legal in cases that `restrict`-annotated C++ at `-O3` does not optimize, with **zero** miscompilations on the negative cases.
+
+- *Measurement:* count of eliminated temporaries and copies (static), correctness of all outputs against a reference oracle, and a negative-case suite that must reject unsafe reuse.
+- *Falsified if:* the ownership-aware planner eliminates no temporaries beyond the `restrict` baseline, or every eliminated case is also handled by Futhark's uniqueness- and LMAD-based analysis (in which case the contribution reduces to reproduction).
+
+## 6. Implications and recommendations for upcoming tasks (all **[H]**, not decisions)
+
+1. **V-002 workload choice:** pick a pipeline expressible in C++, Rust **and** Halide, so that a specialist baseline exists. One candidate is a two-pass separable 3×3 blur, then a pointwise map, then a full reduction, over `f32` 2-D arrays. This mixes stencil, elementwise and reduction stages and has full-size intermediates in its staged form.
+2. **V-002 numeric policy must state:** FMA contraction (`-ffp-contract=off` versus on), reduction order (fixed sequential, or a fixed tree), NaN/Inf handling, and tolerance for any reordered variant.
+3. **Baselines:** hand-fused C++ (V-004) is required. Halide and Futhark are the natural specialist baselines (sections 3.4 and 3.5), but installing them is a new dependency that needs owner approval.
+4. **Novelty check before Phase 2:** inspect the now open-source Mojo compiler (and, if relevant, current MLIR `linalg` fusion and bufferization) for existing array-level joint planning, so Velocity does not duplicate it. This is a bounded research task; it is added to the backlog as a proposal.
+5. **Backend:** nothing here forces a backend choice. LLVM (direct) and MLIR remain candidates, and adopting either is an ADR decision.
+
+## Limitations of this review
+
+- Not exhaustive. It does not cover, for example: XLA/OpenXLA fusion and buffer assignment, Polly, TACO, Taichi, JAX, Numba, Lift/RISE/ELEVATE, DNNFusion, Ansor, or the Halide autoschedulers other than Adams 2019 (e.g. Mullapudi 2016, Li 2018, Anderson 2021).
+- Several technical details are [K] (background knowledge, not re-verified). They are marked and should be checked before they support a decision.
+- Mojo internals and current Futhark CPU-backend behaviour were not examined at source level.
+- The local probes are four toy kernels on one machine and one version of each compiler. They are not evidence about performance, and not about compiler behaviour in general.
+- Paper results quoted [C] are the authors' claims under their own setups. They were not reproduced here.
+
+## References
+
+Accessed 2026-11-25. A URL is the copy consulted, not necessarily the canonical publisher page. Bibliographic details were cross-checked by an independent audit pass in the same session.
+
+- **[R1]** C. Lattner, V. Adve. "LLVM: A Compilation Framework for Lifelong Program Analysis & Transformation." CGO 2004. <https://llvm.org/pubs/2004-01-30-CGO-LLVM.html>
+- **[R2]** C. Lattner et al. "MLIR: Scaling Compiler Infrastructure for Domain Specific Computation." CGO 2021. doi:10.1109/CGO51591.2021.9370308. Preprint (titled "MLIR: A Compiler Infrastructure for the End of Moore's Law"): <https://arxiv.org/abs/2002.11054>
+- **[R3]** MLIR documentation. "Ownership-based Buffer Deallocation." <https://mlir.llvm.org/docs/OwnershipBasedBufferDeallocation/>
+- **[R4]** R. Jung, J.-H. Jourdan, R. Krebbers, D. Dreyer. "RustBelt: Securing the Foundations of the Rust Programming Language." POPL 2018 (PACMPL 2(POPL)). <https://plv.mpi-sws.org/rustbelt/popl18/>
+- **[R6]** J. Ragan-Kelley, C. Barnes, A. Adams, S. Paris, F. Durand, S. Amarasinghe. "Halide: A Language and Compiler for Optimizing Parallelism, Locality, and Recomputation in Image Processing Pipelines." PLDI 2013. <https://people.csail.mit.edu/jrk/halide-pldi13.pdf>
+- **[R7]** A. Adams, K. Ma, L. Anderson, R. Baghdadi, T.-M. Li, M. Gharbi, B. Steiner, S. Johnson, K. Fatahalian, F. Durand, J. Ragan-Kelley. "Learning to Optimize Halide with Tree Search and Random Programs." ACM TOG 38(4), SIGGRAPH 2019. <https://halide-lang.org/papers/autoscheduler2019.html>
+- **[R8]** T. Henriksen, N. G. W. Serup, M. Elsman, F. Henglein, C. E. Oancea. "Futhark: Purely Functional GPU-Programming with Nested Parallelism and In-Place Array Updates." PLDI 2017, pp. 556–571. <https://www.futhark-lang.org/publications/pldi17.pdf>
+- **[R9]** P. Munksgaard, T. Henriksen, P. Sadayappan, C. Oancea. "Memory Optimizations in an Array Language." SC22. <https://www.futhark-lang.org/publications/sc22-mem.pdf>
+- **[R10]** Futhark blog. "Array short-circuiting." 2022-11-03. <https://futhark-lang.org/blog/2022-11-03-short-circuiting.html>
+- **[R11]** Mojo Manual. "Ownership." <https://mojolang.org/docs/manual/values/ownership.md>
+- **[R12]** Mojo Manual. "Death of a value." <https://mojolang.org/docs/manual/lifecycle/death.md>
+- **[R13]** The Register, 2026-08-12. "Modular's Mojo programming language hits 1.0 milestone." <https://www.theregister.com/ai-and-ml/2026/08/12/modulars-mojo-programming-language-hits-10-milestone/5286545>
+- **[R14]** Phoronix, 2026-08-18. "Modular's Mojo Language Now Open-Source Following Qualcomm Acquisition." <https://www.phoronix.com/news/Modular-Mojo-Open-Source>
+- **[R15]** S. Willison, 2026-08-18. "Mojo is now open source." <https://simonwillison.net/2026/Aug/18/mojo-is-now-open-source/>
+- **[R16]** K. Kennedy, K. S. McKinley. "Maximizing Loop Parallelism and Improving Data Locality via Loop Fusion and Distribution." LCPC 1993, LNCS. doi:10.1007/3-540-57659-2_18. <https://cs.utexas.edu/~mckinley/papers/lcpc-1993.pdf>
+- **[R17]** A. Darte. "On the Complexity of Loop Fusion." *Parallel Computing* 26(9):1175–1193, 2000. doi:10.1016/S0167-8191(00)00034-X. <https://hal-lara.archives-ouvertes.fr/hal-02101854/document>
+- **[R18]** A. Darte, R. Schreiber, G. Villard. "Lattice-Based Memory Allocation." IEEE Transactions on Computers 54(10):1242–1257, 2005 (conference version: CASES 2003, pp. 298–308). <https://perso.ens-lyon.fr/gilles.villard/BIBLIOGRAPHIE/PDF/DarteSchreiberVillard.pdf>
+- **[R19]** U. Bondhugula, A. Hartono, J. Ramanujam, P. Sadayappan. "A Practical Automatic Polyhedral Parallelizer and Locality Optimizer." PLDI 2008, pp. 101–113. <https://www.ece.lsu.edu/jxr/pluto/>
+- **[R20]** R. T. Mullapudi, V. Vasista, U. Bondhugula. "PolyMage: Automatic Optimization for Image Processing Pipelines." ASPLOS 2015. <https://www.iisc.ac.in/polymage/>
+- **[R21]** T. Chen, T. Moreau, et al. "TVM: An Automated End-to-End Optimizing Compiler for Deep Learning." OSDI 2018, pp. 578–594. <https://www.usenix.org/conference/osdi18/presentation/chen>
+- **[R22]** R. Baghdadi, J. Ray, M. Ben Romdhane, E. Del Sozzo, A. Akkas, Y. Zhang, P. Suriana, S. Kamil, S. Amarasinghe. "Tiramisu: A Polyhedral Compiler for Expressing Fast and Portable Code." CGO 2019. <https://arxiv.org/abs/1804.10694>
+- **[R23]** S. Palkar et al. "Weld: A Common Runtime for High Performance Data Analytics." CIDR 2017. <https://commit.csail.mit.edu/papers/2017/cidr_weld.pdf>
+- **[R24]** Y. Ikarashi, G. Bernstein, A. Reinking, H. Genc, J. Ragan-Kelley. "Exocompilation for Productive Programming of Hardware Accelerators." PLDI 2022. <https://dspace.mit.edu/handle/1721.1/146372>
+- **[R25]** Halide API documentation. `halide_target_feature_t` (`strict_float`). <https://halide-lang.org/docs/api/generated/halide_target_feature_t.html>
+- **[R26]** Futhark documentation. "futhark-multicore." <https://futhark.readthedocs.io/en/latest/man/futhark-multicore.html>
+- **[R27]** W. F. Godoy et al. (ORNL). "Mojo: MLIR-Based Performance-Portable HPC Science Kernels on GPUs for the Python Ecosystem." arXiv:2509.21039. <https://arxiv.org/pdf/2509.21039> (secondary source for the MLIR claim; author list beyond first author not checked)
+
+(R5 intentionally unused; numbering kept stable for review comments.)
