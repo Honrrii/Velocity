@@ -81,6 +81,30 @@ class ResearchMatrixTests(unittest.TestCase):
     def test_no_benchmark_claims(self):
         self.assertIn('makes **no performance claim**', _text())
 
+    def test_mojo_release_claims_cite_modular_primary_sources(self):
+        """Owner review 2026-11-30: Mojo 1.0 and open-source claims must cite Modular directly."""
+        head, refs = _split_references(_text())
+        modular_refs = {
+            num for num, url in re.findall(r'^- \*\*\[R(\d+)\]\*\*.*<(https?://[^>]+)>', refs, flags=re.M)
+            if re.match(r'https?://(www\.)?modular\.com/', url)
+        }
+        self.assertTrue(modular_refs, 'no modular.com reference defined')
+        mojo = head.split('### 3.6 Mojo', 1)[1].split('\n### ', 1)[0]
+        for claim in ['reaches 1.0', 'compiler and all tooling are fully open source']:
+            with self.subTest(claim=claim):
+                line = next((l for l in mojo.splitlines() if claim in l), None)
+                self.assertIsNotNone(line, f'claim {claim!r} missing from section 3.6')
+                self.assertTrue(set(re.findall(r'\bR(\d+)\b', line)) & modular_refs,
+                                f'claim {claim!r} does not cite a modular.com source')
+                self.assertIn('[C]', line)
+
+    def test_rq1_thresholds_are_marked_proposed_and_unmeasured(self):
+        text = _text()
+        self.assertIn('**No measurements have been taken against any threshold here.**', text)
+        rq1 = text.split('### RQ1', 1)[1].split('\n### ', 1)[0]
+        self.assertIn('proposed decision threshold, not a measured result', rq1)
+        self.assertIn('**every** kernel', rq1)
+
 
 class ProbeScriptTests(unittest.TestCase):
     def test_probe_files_present(self):

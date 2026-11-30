@@ -2,6 +2,7 @@
 
 - Task: V-001 (P0). Status: **draft for owner review**.
 - Date: 2026-11-25. Author: Claude Code (scheduled run).
+- Revised 2026-11-30 after the owner's review of PR #1. The Mojo release claims now cite Modular directly. Gaps G1–G4 are kept open as hypotheses. RQ1–RQ3 are restated as the owner specified. V-002 has owner-proposed decision thresholds and a first kernel. V-001b's deliverable is defined.
 - Inputs: primary papers and official documentation listed in [References](#references), plus local compiler probes in `experiments/probes/V-001/`.
 - This document makes **no performance claim**. No benchmark has been run.
 
@@ -42,7 +43,7 @@ Labels for each cell are given in the per-system sections (section 3). This tabl
 | **Rust** | Source-level ownership/borrowing; codegen via LLVM | Lazy iterator chains form one loop; no fusion across materialized `collect()` | `collect()` temporary kept at `opt-level=3` in the probe | Ownership/borrowing; `&mut`/`&` lowered to LLVM `noalias` | Programmer | Primary | Ownership information feeds alias analysis but not an array-level buffer planner |
 | **Halide** | Image-processing pipelines of stages (functions over grids) | Yes, selected per stage by the **schedule** | Yes, through storage placement in the schedule (compute/store granularity) | Pure functional algorithm + bounds inference | User schedule or autoscheduler | Yes (CPU and GPU) | Domain-specific embedded DSL; pipeline-boundary buffers are user-managed; not a general ownership-typed language |
 | **Futhark** | Purely functional data-parallel arrays (nested parallelism) | Yes (compiler) | Short-circuiting writes results directly into destination memory; maps different arrays to one block | Uniqueness types + LMAD index-function non-interference proofs | Compiler | Memory work evaluated on GPUs; multicore CPU backend exists | Closest prior art for safe memory reuse; the published memory evaluation is GPU-focused |
-| **Mojo** | General-purpose language built on MLIR [R27]; ownership + ASAP destruction | [?] No automatic array-level fusion found in the docs read | ASAP destruction after last use (value lifetimes, not array-level planning) | Argument exclusivity for mutable references | Programmer (libraries) | Yes | No documented array-level joint planner found; language and toolchain fully opened only in Aug 2026 |
+| **Mojo** | General-purpose language built on MLIR [R27]; ownership + ASAP destruction | [?] No automatic array-level fusion found in the docs read | ASAP destruction after last use (value lifetimes, not array-level planning) | Argument exclusivity for mutable references | Programmer (libraries) | Yes | No documented array-level joint planner found; compiler and toolchain open-sourced only on 2026-08-18 [R29] |
 
 ## 3. Per-system notes
 
@@ -61,6 +62,7 @@ Labels for each cell are given in the per-system sections (section 3). This tabl
 - **[C]** In upstream MLIR, One-Shot Bufferize allocates buffers but does not free them. A separate `-ownership-based-buffer-deallocation` pass inserts deallocations, tracking per-buffer ownership "conceptually similar to `std::unique_ptr`" [R3].
 - **[C]** Documented assumptions of that pass include: interfaces implemented correctly, loops only via structured control flow ("No explicit control-flow loops are present"; `cf.cond_br` is allowed), no pre-existing deallocation ops, and that a MemRef passed as a function argument never transfers ownership [R3].
 - **[K]** The `linalg` dialect offers elementwise fusion and tile-and-fuse transformations. Tensors have value semantics before bufferization, and bufferization decides in-place reuse versus copy.
+- **[K]** MLIR's bufferization already analyzes whether an operation can reuse a buffer in place rather than copy it (owner-supplied reference [R30]). That page could not be fetched this session because a permission prompt went unanswered, so the claim stays [K] until V-001b quotes it. Consequence for Velocity **[H]**: showing that Velocity "avoided a copy" does not establish novelty, because MLIR may avoid the same copy. See RQ3 and V-001b.
 - **Relevance [H]:** MLIR already provides most of the *mechanism* Velocity would need: a tensor-level IR, fusion transforms, in-place bufferization and deallocation. What it does not prescribe is a *policy* that decides fusion, recomputation and buffer reuse together. Fusion and bufferization are typically separate, ordered passes. Whether that ordering loses good plans is an open question for Velocity (RQ2). Adopting MLIR is a toolchain decision requiring an ADR.
 
 ### 3.3 Rust
@@ -91,7 +93,10 @@ Labels for each cell are given in the per-system sections (section 3). This tabl
 
 - **[C]** Mojo's argument conventions include the default (immutable reference), `mut`, `var` (ownership), `ref`, `out` and `deinit`. Mojo "enforces *argument exclusivity* for mutable references": a mutable reference may not alias other references, except for register-passable trivial types [R11].
 - **[C]** Mojo uses an "as-soon-as-possible" (ASAP) destruction policy: "At compile time, Mojo determines the last use of each value", and destroys it then [R12].
-- **[C]** Mojo reached 1.0 in August 2026 [R13]. On 2026-08-18 the whole language, compiler and toolchain included, was open-sourced under Apache 2.0; the standard library had been opened earlier [R14, R15]. The standard library is licensed Apache 2.0 with LLVM Exceptions [R13]. Two of these reports also state that Modular, Mojo's developer, was acquired by Qualcomm [R13, R14].
+- **[C]** Modular announced Mojo 1.0 on **2026-08-11**: "Today, the Mojo language officially reaches 1.0" [R28]. That post says the standard library was already open source and that Modular would "open source the Mojo compiler and toolchain in 2026" [R28].
+- **[C]** On **2026-08-18** (ModCon 2026), Modular stated: "The entire Mojo language is now open source under the unrestricted Apache 2.0 license, which means the compiler and all tooling are fully open source" [R29]. The same post describes Modular as having joined Qualcomm, and its footer reads "Modular Inc, A Qualcomm Company" [R29].
+- **[C]** The ModCon post names **no Mojo-specific source repository**. It points to mojolang.org. Pinning the repository and commit is therefore the first step of V-001b.
+- **[C, secondary]** News reports corroborate these dates [R13, R14, R15]. The Register adds that the standard library is licensed Apache 2.0 with LLVM Exceptions [R13]. That licence detail was not confirmed from a Modular page.
 - **[C, secondary]** Mojo is described as "the first language fully built on MLIR" by an independent ORNL evaluation [R27]. This was not confirmed from a primary Modular source this session.
 - **[?]** No documentation was found (in the pages read) of an *automatic, array-level* fusion or temporary-buffer planner in the Mojo compiler. Performance work appears to be expressed by programmers and libraries. This is unverified because the compiler source was not examined.
 - **Relevance [H]:** Mojo already combines a native compiled language, ownership with exclusivity, compile-time last-use analysis and an MLIR backend, which is much of Velocity's intended surface. Velocity's differentiation cannot be "ownership + MLIR + native performance". It would have to be the **array-level joint planner** and the evidence for it. Mojo's open-sourcing (Aug 2026) makes a source-level check of this possible, and that check is recommended (see section 6).
@@ -114,6 +119,8 @@ Labels for each cell are given in the per-system sections (section 3). This tabl
 
 Each gap lists the closest prior art and what would show that the gap is **not** real.
 
+**Status rule (owner review, 2026-11-30):** all four gaps stay **open hypotheses**. A gap may be confirmed or rejected only after (1) a specific workload has been named and (2) evidence shows what an existing compiler actually does with that workload. The V-001 probes are toy kernels. They do not meet this bar for any gap.
+
 **G1. Temporaries in general-purpose native code.** In mainstream native toolchains, staged array code that materializes intermediate buffers keeps them, and producer/consumer loops are not fused by default (probes P1–P3 [L]). DSLs and IR frameworks solve this inside their own domains (Halide, PolyMage, Futhark, TVM, MLIR/linalg).
 - *Closest prior art:* Halide, Futhark, MLIR bufferization.
 - *Not real if:* hand-fused C++ shows no measurable runtime or peak-memory benefit over idiomatic staged C++ on the selected workloads (RQ1). In that case there is no headroom to capture.
@@ -132,49 +139,55 @@ Each gap lists the closest prior art and what would show that the gap is **not**
 
 ## 5. Proposed falsifiable research questions
 
-Thresholds below are **proposals** for V-002 to finalize with the owner. They follow `docs/BENCHMARK_PROTOCOL.md`: medians with variability, raw data kept, compile time reported separately from run time.
+The experimental designs below follow the owner's review of 2026-11-30. All of them follow `docs/BENCHMARK_PROTOCOL.md`: medians with variability, raw data kept, compile time reported separately from run time. **No measurements have been taken against any threshold here.**
 
-### RQ1 — Is there headroom? (precondition, uses V-003/V-004)
+### RQ1 — Is there room to improve? (first experiment; uses V-002/V-003/V-004)
 
-*Hypothesis:* For the V-002 pipeline on x86-64, a hand-fused C++ implementation with no full-size intermediate arrays reduces **peak heap bytes** and **median runtime** relative to an idiomatic staged C++ implementation, both built at `-O3` with identical numeric semantics.
+*Design:* compare **optimized, idiomatic C++** with a **hand-tuned version of the same algorithm**, on the same CPU. If the gap is repeatable, there is something worth automating. RQ1 is the first experiment, and RQ2/RQ3 are not started unless RQ1 passes.
 
-- *Measurement:* peak heap bytes (deterministic, from allocation counting) and runtime distribution. Use at least two problem sizes, one fitting in last-level cache and one exceeding it.
-- *Falsified if:* for every problem size, the 95% confidence interval of the runtime ratio (staged / fused) includes 1.0 **and** the peak-memory reduction is below a threshold the owner sets. Then G1 offers no headroom on this workload, and the workload choice must be revisited before any compiler work.
+- *Equivalence first:* both versions must use the same algorithm, and their outputs must be checked for equivalence before any timing. The tolerance, or a requirement of bit-identical output, is fixed in V-002.
+- *Measurement:* **peak live temporary bytes** and **runtime**, both reported for **every** kernel so that regressions stay visible. Timings are repeated so that the difference can be shown to exceed run-to-run noise. The exact noise criterion (for example, a confidence interval on the runtime ratio) is fixed in V-002.
+- *Owner-proposed go/no-go threshold (proposed decision threshold, not a measured result):* proceed past RQ1 if, on **at least two preselected CPU kernels**, the hand-tuned version uses **≥ 20 % fewer peak live temporary bytes** *or* takes **≥ 10 % less runtime** than the optimized baseline, with the difference exceeding noise.
+- *First kernel (owner proposal):* a **separable moving-average (box-filter) image pipeline**. Its output is easy to check. Both versions use the same separable algorithm. Version A writes a full intermediate image of horizontal sums. Version B keeps only the rows that the vertical pass still needs (a rolling buffer).
+- *Research target in one sentence:* **can the compiler discover when it is safe and worthwhile to replace a full-image temporary with a rolling buffer?**
+- *Falsified if:* fewer than two of the preselected kernels meet either threshold with a difference beyond noise. Then G1 offers no headroom on these workloads, and the workload choice must be revisited before any compiler work.
+- *Note for V-002 **[H]**:* by construction, version B's temporary is about (window rows)/(image rows) of version A's. For any realistic image height, the box-filter kernel should therefore pass the memory criterion analytically, whatever its runtime. Under the "or" rule, this kernel tests mainly whether the rolling buffer is worth its runtime cost, so the second preselected kernel should be one where the memory outcome is not settled by construction. This has not been measured.
 
-### RQ2 — Does joint planning beat phase-ordered planning?
+### RQ2 — Does joint planning help?
 
-*Hypothesis:* On a small, fixed set of pipelines, a planner that selects fusion grouping, recomputation and buffer assignment under **one** cost model produces at least one plan with strictly lower (peak memory, runtime) than a phase-ordered planner. The phase-ordered planner fuses greedily, then assigns buffers by liveness. Equal or better results are required on the remaining pipelines.
+*Design:* compare **two versions of the same planner**. Both get the **same legal transformations and the same search budget**. One chooses fusion and buffer reuse **together**. The other chooses them **in sequence** (fusion first, then buffer reuse).
 
-- *Measurement:* both planners emit C++ (or IR) for the same pipelines. Compare peak bytes (exact) and runtime (with confidence intervals). Report planning time separately.
-- *Falsified if:* phase-ordered plans match joint plans within measurement uncertainty on every pipeline.
-- *Additional check:* also compare to Halide's autoscheduler where the pipeline is expressible. If Halide matches the joint planner, record a negative result for novelty in that domain.
+- *Measurement:* both versions emit code for the same preselected kernels. Report peak live temporary bytes (exact) and runtime (with uncertainty) for every kernel, and report planning time separately.
+- *Falsified if:* the sequential version matches the joint version within measurement uncertainty on every kernel.
+- *Additional check:* where a kernel is expressible in Halide, also compare with Halide's autoscheduler [R7]. If Halide matches the joint planner, record a negative result for novelty in that domain.
 
-### RQ3 — Does ownership information enable extra safe reuse?
+### RQ3 — Do ownership facts help?
 
-*Hypothesis:* For a corpus of array programs with explicit ownership and borrows (including deliberate aliasing **negative cases**), ownership and last-use facts let a planner prove in-place reuse or result short-circuiting legal in cases that `restrict`-annotated C++ at `-O3` does not optimize, with **zero** miscompilations on the negative cases.
+*Design:* run **the same planner twice**. In one run, supply **proven** ownership facts. In the other, withhold them. Correctness must hold in both runs. Record the **first case where the ownership information changes the plan**, and what it saves.
 
-- *Measurement:* count of eliminated temporaries and copies (static), correctness of all outputs against a reference oracle, and a negative-case suite that must reject unsafe reuse.
-- *Falsified if:* the ownership-aware planner eliminates no temporaries beyond the `restrict` baseline, or every eliminated case is also handled by Futhark's uniqueness- and LMAD-based analysis (in which case the contribution reduces to reproduction).
+- *Measurement:* the changed plan decision, its saving in peak live temporary bytes, copies and runtime, and output correctness against a reference oracle in both runs. The corpus includes deliberate aliasing **negative cases**, where the planner must not reuse a buffer.
+- *Falsified if:* across the corpus, withholding ownership facts never changes the plan. RQ3 is also unresolved for novelty if every change is also obtained by existing analyses (MLIR bufferization's in-place analysis [R30], or Futhark's uniqueness- and LMAD-based analysis [R9]). "We avoided a copy" is not enough by itself.
 
 ## 6. Implications and recommendations for upcoming tasks (all **[H]**, not decisions)
 
-1. **V-002 workload choice:** pick a pipeline expressible in C++, Rust **and** Halide, so that a specialist baseline exists. One candidate is a two-pass separable 3×3 blur, then a pointwise map, then a full reduction, over `f32` 2-D arrays. This mixes stencil, elementwise and reduction stages and has full-size intermediates in its staged form.
+1. **V-002 workload choice:** the owner proposes the separable moving-average pipeline (RQ1) as the first kernel. RQ1 needs at least two preselected kernels. A candidate second kernel, expressible in C++, Rust **and** Halide, is a two-pass separable 3×3 blur, then a pointwise map, then a full reduction, over `f32` 2-D arrays. V-002 should preselect both kernels before any measurement.
 2. **V-002 numeric policy must state:** FMA contraction (`-ffp-contract=off` versus on), reduction order (fixed sequential, or a fixed tree), NaN/Inf handling, and tolerance for any reordered variant.
 3. **Baselines:** hand-fused C++ (V-004) is required. Halide and Futhark are the natural specialist baselines (sections 3.4 and 3.5), but installing them is a new dependency that needs owner approval.
-4. **Novelty check before Phase 2:** inspect the now open-source Mojo compiler (and, if relevant, current MLIR `linalg` fusion and bufferization) for existing array-level joint planning, so Velocity does not duplicate it. This is a bounded research task; it is added to the backlog as a proposal.
+4. **Novelty check before Phase 2 (V-001b; scope approved by the owner on 2026-11-30):** a source-level check with **one deliverable**: a pinned source location (repository, commit, file and line) and a small example showing **whether ownership information reaches the code that selects a plan**, in Mojo and, where relevant, in MLIR bufferization. Start from Modular's announcements [R28, R29]. Avoiding a copy alone does not settle novelty, because MLIR already analyzes buffer reuse [R30].
 5. **Backend:** nothing here forces a backend choice. LLVM (direct) and MLIR remain candidates, and adopting either is an ADR decision.
 
 ## Limitations of this review
 
 - Not exhaustive. It does not cover, for example: XLA/OpenXLA fusion and buffer assignment, Polly, TACO, Taichi, JAX, Numba, Lift/RISE/ELEVATE, DNNFusion, Ansor, or the Halide autoschedulers other than Adams 2019 (e.g. Mullapudi 2016, Li 2018, Anderson 2021).
 - Several technical details are [K] (background knowledge, not re-verified). They are marked and should be checked before they support a decision.
-- Mojo internals and current Futhark CPU-backend behaviour were not examined at source level.
+- Mojo internals and current Futhark CPU-backend behaviour were not examined at source level. The Mojo 1.0 and open-source dates now come from Modular's own posts [R28, R29], which resolves the earlier reliance on news reports. Modular's posts do not name a Mojo source repository.
+- The MLIR pass and bufferization pages [R30] could not be fetched in the 2026-11-30 revision because a permission prompt went unanswered.
 - The local probes are four toy kernels on one machine and one version of each compiler. They are not evidence about performance, and not about compiler behaviour in general.
 - Paper results quoted [C] are the authors' claims under their own setups. They were not reproduced here.
 
 ## References
 
-Accessed 2026-11-25. A URL is the copy consulted, not necessarily the canonical publisher page. Bibliographic details were cross-checked by an independent audit pass in the same session.
+Accessed 2026-11-25 unless stated otherwise. A URL is the copy consulted, not necessarily the canonical publisher page. Bibliographic details were cross-checked by an independent audit pass in the same session.
 
 - **[R1]** C. Lattner, V. Adve. "LLVM: A Compilation Framework for Lifelong Program Analysis & Transformation." CGO 2004. <https://llvm.org/pubs/2004-01-30-CGO-LLVM.html>
 - **[R2]** C. Lattner et al. "MLIR: Scaling Compiler Infrastructure for Domain Specific Computation." CGO 2021. doi:10.1109/CGO51591.2021.9370308. Preprint (titled "MLIR: A Compiler Infrastructure for the End of Moore's Law"): <https://arxiv.org/abs/2002.11054>
@@ -203,4 +216,8 @@ Accessed 2026-11-25. A URL is the copy consulted, not necessarily the canonical 
 - **[R26]** Futhark documentation. "futhark-multicore." <https://futhark.readthedocs.io/en/latest/man/futhark-multicore.html>
 - **[R27]** W. F. Godoy et al. (ORNL). "Mojo: MLIR-Based Performance-Portable HPC Science Kernels on GPUs for the Python Ecosystem." arXiv:2509.21039. <https://arxiv.org/pdf/2509.21039> (secondary source for the MLIR claim; author list beyond first author not checked)
 
-(R5 intentionally unused; numbering kept stable for review comments.)
+- **[R28]** Modular Team. "Modular 26.5: Mojo 1.0 is here!" Modular blog, 2026-08-11. Accessed 2026-11-30. <https://www.modular.com/blog/modular-26-5-mojo-1-0-is-here>
+- **[R29]** Modular Team. "ModCon 2026: Open source, open cloud, open silicon." Modular blog, 2026-08-18. Accessed 2026-11-30. <https://www.modular.com/blog/modcon-announcements>
+- **[R30]** MLIR documentation. "Passes." <https://mlir.llvm.org/docs/Passes/> Supplied by the owner in review. **Not fetched this session** (permission prompt unanswered), so claims resting on it are labelled [K].
+
+(R5 intentionally unused; numbering kept stable for review comments. R28–R30 added in the 2026-11-30 revision.)

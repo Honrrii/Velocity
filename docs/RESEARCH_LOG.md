@@ -17,3 +17,11 @@ Every finding should include date, citation/link or reproducible local evidence,
 - **Open questions:** Does Mojo's open-source compiler already plan array-level buffers (proposed V-001b)? Halide's default FP policy? Why did LLVM `loop-fusion` decline probe P2?
 - **Next experiment:** V-002 plan; RQ1 is measured via V-003/V-004 baselines.
 
+
+## 2026-11-30 — V-001 revision after owner review (agent, PR #1)
+
+- **Primary sources added [C]:** Modular, "Modular 26.5: Mojo 1.0 is here!", 2026-08-11 (R28): "Today, the Mojo language officially reaches 1.0". Modular, "ModCon 2026: Open source, open cloud, open silicon", 2026-08-18 (R29): the compiler and all tooling are open source under Apache 2.0. R29 names no Mojo-specific repository, so V-001b must pin one.
+- **Unverified [K]:** the owner's pointer that MLIR already analyzes buffer reuse (MLIR Passes page, R30). The page could not be fetched this session (permission prompt unanswered). This matters for novelty: "avoided a copy" is not sufficient evidence for RQ3.
+- **Owner decisions/proposals recorded (not measurements):** G1–G4 stay open hypotheses until a named workload shows what an existing compiler does. RQ1 is the first experiment (idiomatic optimized C++ vs a hand-tuned version of the same algorithm). Proposed go/no-go: ≥ 2 preselected kernels with ≥ 20 % fewer peak live temporary bytes or ≥ 10 % less runtime, beyond noise, both metrics reported for every kernel. RQ2 compares the same planner choosing fusion and reuse jointly vs in sequence, under equal transformations and search budget. RQ3 compares the same planner with ownership facts supplied vs withheld. V-001b is approved with one deliverable.
+- **Interpretation [H]:** the moving-average kernel meets the memory criterion analytically (rolling buffer ≈ window rows / image rows of the full temporary). Its informative outcome is therefore runtime, and the second preselected kernel should not be decided by construction.
+- **Next:** V-001b (backlog order), then V-002 PLAN.md.
