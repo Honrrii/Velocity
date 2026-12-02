@@ -14,3 +14,9 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
 - Raw results: stdout only (reproduced in `experiments/probes/V-001/README.md`). No timing taken.
 - Limitations: single toy kernels, one version per compiler, static counts only. P2's cause not diagnosed. Says nothing about runtime performance.
 
+
+## 2026-12-02 — Experiment V-001 defined (plan only; **no runs**)
+
+- `experiments/V-001/PLAN.md` (task V-002) defines kernels K1/K2, inputs, shapes, numeric policy, oracle, measurement protocol and failure criteria. `experiments/V-001/reference.py` is the bit-exact Python oracle.
+- Only unit tests were executed (`python -m unittest discover -s tests -v`, 39 passed). Peak-temporary figures in PLAN.md are analytic predictions, not measurements.
+- Environment observed (for the record, not used for any measurement): Intel(R) Xeon(R) Processor @ 2.10GHz, 2 vCPU, L2 4 MiB ×2, L3 260 MiB, AVX-512, ~8 GB RAM, CPU governor not exposed; Python 3.13.18, Ubuntu clang 18.1.3, g++ 13.3.0. This differs from the 2026-11-25 probe host (2.30 GHz Xeon).
