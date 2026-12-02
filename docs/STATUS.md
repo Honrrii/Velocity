@@ -21,7 +21,7 @@ Updated: 2026-11-30 (V-001 draft PR revised after owner review)
 ## Key findings to carry forward (see matrix for labels and sources)
 
 - Halide (joint fusion/storage/recomputation scheduling, with autoschedulers) and Futhark (uniqueness types plus safe memory short-circuiting) are the closest prior art. Velocity should not claim novelty for those mechanisms as such.
-- Modular announced Mojo 1.0 on 2026-08-11 and stated on 2026-08-18 that the compiler and all tooling are open source under Apache 2.0 (matrix R28, R29). Modular's posts name no Mojo source repository. Mojo already combines ownership, exclusivity and ASAP destruction on MLIR. No automatic array-level joint planner was found in its docs, but its source was not examined.
+- Modular announced Mojo 1.0 on 2026-08-11 and stated on 2026-08-18 that the compiler and all tooling are open source under Apache 2.0 (matrix R28, R29). Modular names `modular/modular` as the compiler and toolchain repository, with compiler build target `KGEN:mojo` (R29). Commit, file and line are still to be pinned in V-001b. MLIR's `-one-shot-bufferize` already analyzes in-place buffer reuse (R30). Mojo already combines ownership, exclusivity and ASAP destruction on MLIR. No automatic array-level joint planner was found in its docs, but its source was not examined.
 - Locally observed (clang 18.1.3, gcc 13.3.0, rustc 1.97.0; toy kernels): `loop-fusion` is not in clang's default `-O3` pipeline, two producer/consumer loops were not fused, and a function-local temporary buffer was kept.
 
 ## Next recommended task
@@ -38,8 +38,9 @@ Updated: 2026-11-30 (V-001 draft PR revised after owner review)
 
 ## Last agent run
 
-- 2026-11-30, Claude Code session (the scheduled run of 2026-11-27 paused on PR #1; the owner then replied in that session with review comments). Task: revise V-001 on PR #1 only; no new task started.
-  - Verified this session: Modular's posts dated 2026-08-11 (Mojo 1.0) and 2026-08-18 (open-sourcing, Apache 2.0) were read and quoted. The MLIR Passes page (R30) could **not** be fetched (permission prompt unanswered), so its claim is labelled [K].
+- 2026-12-02, Claude Code session. Two owner-requested documentation fixes on PR #1: (1) R29 now cites Modular's dedicated open-source announcement, which names `modular/modular` and the `KGEN:mojo` target; (2) the One-Shot Bufferize claim is upgraded to [C], citing the `-one-shot-bufferize` pass docs (R30, fetched this session). The V-001b question of whether ownership information reaches plan selection stays open. Tests: `python -m unittest discover -s tests -v` (results in the PR).
+- Earlier, 2026-11-30, Claude Code session (the scheduled run of 2026-11-27 paused on PR #1; the owner then replied in that session with review comments). Task: revise V-001 on PR #1 only; no new task started.
+  - Verified this session: Modular's posts dated 2026-08-11 (Mojo 1.0) and 2026-08-18 (open-sourcing, Apache 2.0) were read and quoted. The MLIR Passes page (R30) could not be fetched that day; it was fetched and cited on 2026-12-02.
   - Tests: `python -m unittest discover -s tests -v` → 14 tests, all passed (12 existing + 2 new). Both new tests were mutation-checked and failed as expected when their condition was broken.
   - Not done: no benchmarks; no probes re-run (unchanged); Mojo source not inspected (V-001b).
 

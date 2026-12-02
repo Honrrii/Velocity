@@ -90,7 +90,7 @@ class ResearchMatrixTests(unittest.TestCase):
         }
         self.assertTrue(modular_refs, 'no modular.com reference defined')
         mojo = head.split('### 3.6 Mojo', 1)[1].split('\n### ', 1)[0]
-        for claim in ['reaches 1.0', 'compiler and all tooling are fully open source']:
+        for claim in ['reaches 1.0', 'source code for the Mojo compiler, tooling']:
             with self.subTest(claim=claim):
                 line = next((l for l in mojo.splitlines() if claim in l), None)
                 self.assertIsNotNone(line, f'claim {claim!r} missing from section 3.6')
