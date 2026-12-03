@@ -39,3 +39,10 @@ Every finding should include date, citation/link or reproducible local evidence,
 - **Interpretation [H]:** for any fusion-based hand-tuned version with a fixed rolling buffer, peak temporary bytes are a design property, computable before running. Both RQ1 kernels pass the 20 % memory criterion analytically (99.76 % and 99.93 % reductions at shape M). Runtime is the informative RQ1 measurement. How the "or" rule treats this is an owner decision.
 - **Established prior art vs Velocity contribution:** nothing new is claimed. The plan only defines how to measure headroom (RQ1).
 - **Next experiment:** V-003, the C++ harness with version A plus the PLAN.md correctness oracle.
+
+## 2026-12-03 — V-002 revised after owner review (agent, PR #2)
+
+- **Defect found by the owner, confirmed [L]:** the Python oracle divided K1 window sums by the binary64 value `k·k`, while PLAN.md specifies `(float)(k·k)`. They differ when `k·k > 2^24` is not representable in binary32 (k ≥ 4097). Reproduced: all-ones image, r = 2048, `acc = 16,785,408`; old oracle `0x3F7FFFFF`, C++ (clang++ 18.1.3 and g++ 13.3.0) and numpy float32 `0x3F800000`. The Martin-Dorel et al. double-rounding argument covers +, × and ÷ **of binary32 operands**; it did not cover this case because the divisor was not a binary32 operand. Fix: every operand is rounded to binary32 before use.
+- **Owner decision (not a measurement):** RQ1 succeeds only if at least one preselected kernel shows ≥ 10 % lower runtime beyond noise. Memory savings are reported for both kernels but do not pass RQ1 alone. This supersedes the 2026-11-30 "or" threshold for RQ1 and the 2026-12-02 open question.
+- **Proposed (agent):** when no kernel passes, report RQ1 as falsified if all runtime results are conclusive, or as inconclusive if any non-passing result's CI is wider than 0.10.
+

@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-02 (V-002 draft PR; V-001b blocked on source access)
+Updated: 2026-12-03 (V-002 draft PR #2 revised after owner review; V-001b blocked on source access)
 
 ## Verified completed
 
@@ -15,6 +15,7 @@ Updated: 2026-12-02 (V-002 draft PR; V-001b blocked on source access)
   - `experiments/V-001/PLAN.md` specifies two kernels (K1 box filter, the owner's; K2 3×3 binomial blur → affine → 8-lane sum, proposed), the input generator (SplitMix64 → exact binary32 values), shapes S/M/L/N, binary32 semantics (no FMA contraction, no fast-math, fixed operation order, bit-identical A/B), a four-level correctness oracle, the measurement protocol (3 launches × 21 ABBA-interleaved calls, bootstrap CI on the median ratio) and failure criteria.
   - `experiments/V-001/reference.py` is a bit-exact pure-Python oracle for both kernels and both versions, with tracked peak temporary bytes.
   - `docs/decisions/0002-rq1-numeric-policy-and-scoring.md` (ADR-0002, **Proposed**) records the numeric policy and the RQ1 scoring rule.
+  - Revised 2026-12-03 per the owner's PR #2 review: (1) the oracle now rounds the K1 divisor `k·k` to binary32 before dividing (bug reported by the owner; reproduced for k = 4097, one ulp off), with regression tests; (2) RQ1 succeeds only if at least one kernel shows ≥ 10 % lower runtime beyond noise; memory savings are reported for both kernels.
 - No executable Velocity compiler exists yet. **No benchmarks have been run.**
 
 ## Blocked
@@ -36,12 +37,20 @@ Updated: 2026-12-02 (V-002 draft PR; V-001b blocked on source access)
 ## Open decisions for the human owner
 
 - Accept, modify or reject ADR-0001 and ADR-0002 (both Proposed).
-- RQ1 "or" rule: both kernels pass the memory criterion by construction. Choose option (a), (b) or (c) in PLAN.md section 7.
+- RQ1 scoring rule: **settled by the owner 2026-12-03** (runtime criterion on at least one kernel; memory reported for both). Still to confirm: the agent-proposed falsified/inconclusive split in PLAN.md section 7.
 - Confirm K2 as the second preselected kernel, and the conservative gate (both M and L, both compilers).
 - How to unblock V-001b: attach `modular/modular` read-only to the scheduled task's repository scope (or approve a pinned shallow clone), or run V-001b in an attended session where web-fetch approvals can be granted.
 - Whether Halide and/or Futhark may be installed as specialist baselines (new dependencies need approval).
 
 ## Last agent run
+
+- 2026-12-03, Claude Code session (the scheduled run paused on PR #2; the owner then gave two review items in that session). Applied both on PR #2 only; no new task started.
+  - Item 1 (oracle rounding): reproduced the owner's case. For an all-ones image with r = 2048 (k = 4097, k·k = 16,785,409 > 2^24), the old oracle gave `0x3F7FFFFF`; `acc / (float)(k*k)` gives `0x3F800000` with clang++ 18.1.3 and g++ 13.3.0 (`-O3 -ffp-contract=off -fno-fast-math`) and with numpy float32. Fixed via `k1_divisor(k) = f32(k·k)`, used by all three K1 paths. Added 5 tests (pinned regression, end-to-end through `k1_element`, divisor vs independent integer rounding, all K1 paths use the divisor, constants are binary32) and 1 doc test for the scoring rule.
+  - Item 2 (scoring): PLAN.md section 7, ADR-0002 (still Proposed) and the matrix RQ1 entry now require the runtime criterion on at least one kernel.
+  - Tests: `python -m unittest discover -s tests -v` → 45 tests, all passed (about 2 s, due to the end-to-end case). Mutation checks: reverting the divisor rounding failed 3 tests (13 failures, 11 of them subtests); making `k1_full` bypass `k1_divisor` failed the routing test.
+  - Not done: no benchmarks, no C++ harness.
+
+## Earlier agent runs
 
 - 2026-12-02, scheduled Claude Code session. No open PRs; V-001 was merged. Next in order, V-001b, was attempted and found **blocked** on source access (details above). Took the next unblocked P0 item, **V-002**, and produced PLAN.md, reference.py, tests and ADR-0002 (Proposed).
 - Tests: `python -m unittest discover -s tests -v` → 39 tests, all passed (14 existing + 25 new). The five mutations tried on `reference.py` (ring-buffer off-by-one, lane-combine order, fused affine, K2 A not freeing `s1`, 4 lanes instead of 8) each made at least one test fail; the original file was restored and re-tested.

@@ -12,6 +12,7 @@ import importlib.util
 import math
 import struct
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 REF_PATH = ROOT / 'experiments' / 'V-001' / 'reference.py'
@@ -63,6 +64,12 @@ class Binary32Tests(unittest.TestCase):
         self.assertEqual(ref.add(one, U), one)                      # tie -> even (down)
         self.assertEqual(ref.add(one + 2 * U, U), one + 4 * U)      # tie -> even (up)
         self.assertEqual(ref.add(one, 2 * U), one + 2 * U)          # exact
+
+    def test_kernel_constants_are_binary32(self):
+        # Every literal operand must already be a binary32 value, or the oracle
+        # would compute with a constant the C++ code cannot hold.
+        for c in (ref.K2_GAIN, ref.K2_BIAS, ref.K2_SCALE, 2.0):
+            self.assertEqual(ref.f32(c), c)
 
     def test_equivalence_rule(self):
         self.assertTrue(ref.same_value(float('nan'), -float('nan')))
@@ -133,6 +140,74 @@ class K1BoxFilterTests(unittest.TestCase):
                 self.assertEqual(math.isnan(v), covers_nan, (y, x))
                 if not covers_nan:
                     self.assertEqual(math.isinf(v), covers_inf, (y, x))
+
+    def test_large_window_divisor_regression(self):
+        # Owner-reported bug (PR #2 review, 2026-12-03): the oracle divided by the
+        # unrounded binary64 k*k, skipping the binary32 rounding of (float)(k*k).
+        # Case: all-ones image, r = 2048, k = 4097, k*k = 16785409 > 2**24.
+        k = 4097
+        hsum = 0.0
+        for _ in range(k):
+            hsum = ref.add(hsum, 1.0)
+        acc = 0.0
+        for _ in range(k):
+            acc = ref.add(acc, hsum)
+        self.assertEqual((hsum, acc), (4097.0, 16785408.0))
+        self.assertEqual(ref.k1_divisor(k), 16785408.0)
+        # 0x3F800000 is what clang++ 18 and g++ 13 (-O3 -ffp-contract=off
+        # -fno-fast-math) print for acc / (float)(k*k), and numpy.float32 agrees.
+        self.assertEqual(ref.f32_bits(ref.div(acc, ref.k1_divisor(k))), 0x3F800000)
+        # The old, unrounded divisor gives a result one ulp lower, so this test
+        # is sensitive to the bug it guards against.
+        self.assertEqual(ref.f32_bits(ref.div(acc, float(k * k))), 0x3F7FFFFF)
+
+    def test_large_window_end_to_end(self):
+        # The same case through the real k1_element path (about 1.7e7 emulated
+        # additions, a few seconds). All rows share one list object to save memory;
+        # k1_element only reads the image.
+        k = 4097
+        row = [1.0] * k
+        img = [row] * k
+        self.assertEqual(ref.f32_bits(ref.k1_element(img, 2048, 0, 0)), 0x3F800000)
+
+    def test_divisor_matches_int_to_float_conversion(self):
+        def int_to_f32(n):
+            # Independent integer round-to-nearest-even to 24 significant bits.
+            if n < 2 ** 24:
+                return float(n)
+            shift = n.bit_length() - 24
+            q, r = divmod(n, 1 << shift)
+            half = 1 << (shift - 1)
+            if r > half or (r == half and q & 1):
+                q += 1
+            return float(q << shift)
+
+        for k in list(range(1, 40, 2)) + list(range(4091, 4111, 2)) + [5793, 8191, 46341, 65535]:
+            with self.subTest(k=k):
+                self.assertEqual(ref.k1_divisor(k), int_to_f32(k * k))
+                self.assertEqual(ref.f32(ref.k1_divisor(k)), ref.k1_divisor(k))
+                if k <= 4096:
+                    self.assertEqual(ref.k1_divisor(k), float(k * k))
+
+    def test_all_k1_paths_divide_by_k1_divisor(self):
+        # With the divisor patched to 1.0, every K1 path must return the raw
+        # window sums, so none of them can bypass k1_divisor.
+        img = ref.generate_image(4, 9, 11)
+        radius, k = 1, 3
+        with mock.patch.object(ref, 'k1_divisor', side_effect=lambda kk: 1.0) as divisor:
+            a, _ = ref.k1_full(img, radius)
+            b, _ = ref.k1_rolling(img, radius)
+            e = ref.k1_element(img, radius, 2, 3)
+        self.assertTrue(divisor.called)
+        self.assertTrue(all(call.args == (k,) for call in divisor.call_args_list))
+        for out in (a, b):
+            for y, row in enumerate(out):
+                for x, v in enumerate(row):
+                    acc = 0.0
+                    for dy in range(k):
+                        acc = ref.add(acc, ref._hsum(img[y + dy], x, k))
+                    self.assertTrue(ref.same_value(v, acc), (y, x))
+        self.assertTrue(ref.same_value(e, a[2][3]))
 
     def test_rejects_window_larger_than_image(self):
         img = ref.generate_image(1, 4, 9)
@@ -248,6 +323,18 @@ class PlanDocumentTests(unittest.TestCase):
         text = PLAN.read_text(encoding='utf-8')
         self.assertIn('**No measurements have been taken.**', text)
         self.assertIn('Proposed', text)
+
+    def test_rq1_success_requires_runtime_on_one_kernel(self):
+        """Owner decision (PR #2 review, 2026-12-03): memory alone cannot pass RQ1."""
+        plan = PLAN.read_text(encoding='utf-8')
+        adr = (ROOT / 'docs' / 'decisions' / '0002-rq1-numeric-policy-and-scoring.md').read_text(encoding='utf-8')
+        section7 = plan.split('## 7. Failure criteria', 1)[1].split('\n## ', 1)[0]
+        for text in (section7, adr):
+            self.assertIn('succeeds only if at least one preselected kernel', text)
+            self.assertNotIn('This plan does not choose', text)
+            self.assertNotIn('This ADR does not choose', text)
+        self.assertIn('**reported for both kernels**', section7)
+        self.assertIn('Status: **Proposed**', adr)
 
     def test_plan_peak_formulas_match_reference(self):
         """The predicted ratios table in PLAN.md must agree with the reference formulas."""

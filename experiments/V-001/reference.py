@@ -22,6 +22,10 @@ Figueroa); binary64 has 53 >= 2*24+1. See PLAN.md, section 4. No fused
 multiply-add is ever used. Every summation order below is part of the
 specification.
 
+Every operand is a binary32 value. Integers converted to float are rounded to
+binary32 first, as C++'s ``(float)`` conversion does: the K1 divisor ``k*k``
+goes through ``k1_divisor``, which matters once ``k*k > 2**24`` (``k >= 4097``).
+
 Python floats hold the binary32 values. Images are lists of rows (row-major).
 Speed is irrelevant here; use small shapes.
 """
@@ -125,13 +129,25 @@ def _hsum(row, x, k):
     return acc
 
 
+def k1_divisor(k: int) -> float:
+    """The K1 normalization divisor ``(float)(k*k)``: ``k*k`` rounded to binary32.
+
+    Exact for ``k <= 4096``. For ``k >= 4097``, ``k*k > 2**24`` may not be
+    representable and rounds to nearest-even, as an int-to-float conversion
+    does in C++. Dividing by the unrounded binary64 ``k*k`` is a different
+    operation and can differ by one ulp (regression test
+    ``test_large_window_divisor_regression``).
+    """
+    return f32(float(k * k))
+
+
 def k1_element(img, radius, y, x):
     """One K1 output element, computed locally (for sampled checks at any shape)."""
     _, _, k, _, _ = _k1_dims(img, radius)
     acc = 0.0
     for dy in range(k):
         acc = add(acc, _hsum(img[y + dy], x, k))
-    return div(acc, float(k * k))
+    return div(acc, k1_divisor(k))
 
 
 def k1_full(img, radius):
@@ -143,7 +159,7 @@ def k1_full(img, radius):
     t = TempTracker()
     t.alloc('hsum', height * w_out)
     hs = [[_hsum(img[y], x, k) for x in range(w_out)] for y in range(height)]
-    norm = float(k * k)
+    norm = k1_divisor(k)
     out = []
     for y in range(h_out):
         row = []
@@ -170,7 +186,7 @@ def k1_rolling(img, radius):
     ring = [None] * k
     for y in range(k - 1):
         ring[y % k] = [_hsum(img[y], x, k) for x in range(w_out)]
-    norm = float(k * k)
+    norm = k1_divisor(k)
     out = []
     for y in range(h_out):
         newest = y + k - 1
