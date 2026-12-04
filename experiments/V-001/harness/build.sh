@@ -42,7 +42,7 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo "usage: build.sh [--native | --sanitize]" >&2; exit 2; }
 
-sources=(v001.hpp kernels_a.cpp harness.cpp)
+sources=(v001.hpp kernels_a.cpp kernels_aplus.cpp kernels_b.cpp harness.cpp)
 
 # Print a command with shell quoting, so BUILD_INFO.txt can be pasted back.
 quote_cmd() { local out="" a; for a in "$@"; do out+="$(printf '%q' "$a") "; done; printf '%s\n' "${out% }"; }
@@ -77,14 +77,17 @@ extern const char* const kBuildId = "$build_id";
 }  // namespace v001
 EOF
 
-  # Kernels, driver and build info are separate translation units compiled
-  # with one flag set, so the timed call cannot be inlined into the timing
-  # loop. Version B (V-004) must be added to the kernel compile with these
-  # same flags.
-  cmd_kernels=("$cxx" "${flags[@]}" -c "$here/kernels_a.cpp" -o "$dir/kernels_a.o")
+  # Each version's kernels (A, A+, B), the driver and the build info are
+  # separate translation units compiled with one flag set (ADR-0003 section
+  # 2.3), so no kernel can be inlined into the timing loop or into another
+  # version. No LTO.
+  cmd_kernels_a=("$cxx" "${flags[@]}" -c "$here/kernels_a.cpp" -o "$dir/kernels_a.o")
+  cmd_kernels_aplus=("$cxx" "${flags[@]}" -c "$here/kernels_aplus.cpp" -o "$dir/kernels_aplus.o")
+  cmd_kernels_b=("$cxx" "${flags[@]}" -c "$here/kernels_b.cpp" -o "$dir/kernels_b.o")
   cmd_harness=("$cxx" "${flags[@]}" -c "$here/harness.cpp" -o "$dir/harness.o")
   cmd_info=("$cxx" "${flags[@]}" -c "$dir/build_info.cpp" -o "$dir/build_info.o")
-  cmd_link=("$cxx" "${flags[@]}" "$dir/kernels_a.o" "$dir/harness.o" "$dir/build_info.o" -o "$dir/v001_harness")
+  cmd_link=("$cxx" "${flags[@]}" "$dir/kernels_a.o" "$dir/kernels_aplus.o" "$dir/kernels_b.o" "$dir/harness.o"
+            "$dir/build_info.o" -o "$dir/v001_harness")
 
   {
     echo "schema: v001-build-2"
@@ -96,14 +99,16 @@ EOF
     echo "git_commit: $(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)$(git -C "$here" diff --quiet HEAD -- . 2>/dev/null || echo ' (with uncommitted changes in harness/)')"
     echo "build_id_input: build_id_input.txt"
     echo "commands:"
-    for c in cmd_kernels cmd_harness cmd_info cmd_link; do
+    for c in cmd_kernels_a cmd_kernels_aplus cmd_kernels_b cmd_harness cmd_info cmd_link; do
       declare -n ref="$c"
       printf '  %s\n' "$(quote_cmd "${ref[@]}")"
       unset -n ref
     done
   } > "$dir/BUILD_INFO.txt"
 
-  "${cmd_kernels[@]}"
+  "${cmd_kernels_a[@]}"
+  "${cmd_kernels_aplus[@]}"
+  "${cmd_kernels_b[@]}"
   "${cmd_harness[@]}"
   "${cmd_info[@]}"
   "${cmd_link[@]}"

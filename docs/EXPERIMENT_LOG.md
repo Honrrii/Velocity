@@ -51,3 +51,16 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
 - Review item 6 (static only): before the change, `k1_a` contained 2 (clang++) and 3 (g++) integer `div` instructions, from `(y + dy) % slots` in the `dy` loop, which runs once per `W−k+1` float additions. After the change, there are 0, and the same row loops are reported vectorized (clang `-Rpass=loop-vectorize`, g++ `-fopt-info-vec-optimized`). Whether the division had a measurable runtime cost was not timed.
 - `time` ran only in unit tests and format smoke tests; no numbers were kept or reported.
 
+## 2026-12-04 — V-004: versions A+ and B, correctness and static code inspection (**not a benchmark**)
+
+- Task V-004 phases 1–3, branch `claude/V-004-aplus-b` (draft PR); ADR-0003 (Proposed). Host as in the earlier 2026-12-04 entries (Intel Xeon @ 2.10 GHz, AVX-512, cloud container); Ubuntu clang 18.1.3, g++ 13.3.0, Python 3.13.18.
+- Builds: `build.sh` (primary: clang++ `cf125965a1151846`, g++ `f799217602a72dfa`), `--native` (clang++ `ab3a8d887a78c932`, g++ `2dab9b2d0dcceaf3`), `COMPILERS=g++ ... --sanitize` (`04473266534c4647`). The ids are reproducible: identical sources and flags rebuilt in a separate directory gave the same ids.
+- Commands and output:
+  - `check.py --binary <primary> --shapes S,M,L,N` → 2,163 passed, 0 failed (clang++ and g++). This covers levels 1–5 for A, A+ and B with poisoned allocations, and level 3 by `compare` at the small, boundary and full shapes.
+  - Default `check.py` → 2,099 passed for each native build and the sanitizer build; `--levels 3 --shapes M` on the sanitizer build → 852 passed; no ASan/UBSan reports.
+  - `v001_harness selftest` → ok on all five builds (ring-schedule audit, fused-helper equivalence, Williams properties, overflow guards).
+  - `objdump`: 0 FMA and 0 integer-division instructions in `kernels_a.o`, `kernels_aplus.o` and `kernels_b.o` (primary and native, both compilers). The `kernels_a.o` disassembly hash is unchanged from `main` (clang++ `b4fed48f062639e3`, g++ `20a9988d00a05cf1`). `memset` references: A 8 vs A+ 4 (clang++), A 6 vs A+ 2 (g++), that is, exactly the 4 value-initialized temporaries.
+  - Mutation sweep, 14 defects in scratch copies (g++): all detected by `check.py` and/or `selftest`.
+- Raw results: none. `time` ran only in unit tests and format smoke runs; no timing value was kept or reported. **Formal benchmarking is on hold until the owner accepts ADR-0003.**
+- Limitations: the poison method detects only uninitialized reads that reach a checked output. The clang sanitizer build cannot link here. Code-alignment effects between translation units are not controlled.
+
