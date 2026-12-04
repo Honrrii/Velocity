@@ -152,6 +152,7 @@ These extend `docs/BENCHMARK_PROTOCOL.md`; nothing here relaxes it.
 - Ownership: the harness owns input and output. Each kernel exclusively owns its temporaries and frees them before returning. Nothing is shared between calls.
 - Aliasing: input, output and temporaries are pairwise disjoint, and the harness asserts it. B's ring slot for input row `y` is overwritten only by row `y + k` (K1) or `y + 3` (K2), after every output row that reads row `y` is complete. `reference.py` implements exactly this schedule, and the bit-identity tests confirm it on small shapes.
 - Failure cases to expect: the ring buffer adds index arithmetic (`mod k`) that may cost more than it saves when the temporary already fits in cache (shape S). At L, A pays page faults for a fresh 256 MiB temporary per call, which may dominate its time; this is a real cost of the idiomatic code, but it is allocator-dependent and is reported via `ru_minflt`.
+- Attribution (added 2026-12-04, owner review of PR #3): a B-over-A speedup can come from avoided zero-initialization of the temporaries, fewer allocations and page faults, and the counting allocator's per-allocation bookkeeping, as well as from cache locality. A result is therefore not to be attributed solely to memory planning. A stronger C++ control that keeps A's full-image plan without redundant initialization is a backlog item for owner triage (`tasks/BACKLOG.md`). This adds no scoring rule and changes no numeric rule.
 
 ## 9. What this plan does not do
 

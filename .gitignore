@@ -12,3 +12,14 @@ results/
 *.profraw
 *.profdata
 .DS_Store
+
+# V-001 harness build outputs (experiments/V-001/harness/build.sh)
+experiments/V-001/harness/build/
+
+# Tracked experimental evidence (owner review of PR #3, item 3): the generic
+# `results/` rule above stays in force everywhere else. Inside this directory
+# raw CSVs, build records and environment logs are tracked; binaries, objects
+# and other ignored types (*.o, *.out, *.exe, caches) remain ignored.
+!experiments/V-001/results/
+experiments/V-001/results/**/v001_harness
+experiments/V-001/results/**/*.tmp

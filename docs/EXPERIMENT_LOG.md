@@ -29,3 +29,25 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
 - Output: old oracle `0x3F7FFFFF`; numpy, clang++ and g++ `0x3F800000`; fixed oracle `0x3F800000`, both from the pinned arithmetic and end to end through `k1_element` (about 2.3 s in Python).
 - Limitations: one input pattern. The C++ check is a scratch program (not committed) that mirrors the test's arithmetic, not the V-003 harness. No timing.
 
+## 2026-12-04 — V-003 harness correctness checks (version A only; **not a benchmark**)
+
+- Task V-003, branch `claude/V-003-cpp-harness` (draft PR). Files: `experiments/V-001/harness/`.
+- Environment: Intel(R) Xeon(R) Processor @ 2.10GHz, 2 vCPU, L3 260 MiB, AVX-512, about 7 GiB RAM, cloud container; Ubuntu clang 18.1.3, g++ 13.3.0, Python 3.13.18.
+- Builds: `experiments/V-001/harness/build.sh` (`-std=c++20 -O3 -ffp-contract=off -fno-fast-math -Wall -Wextra`), plus `--native` (adds `-march=native`) and `COMPILERS=g++ ... --sanitize` (ASan + UBSan). No compiler warnings.
+- Commands and output:
+  - `check.py --binary <build>/<cxx>/v001_harness --levels 1,2,4,5,large --shapes S,M,L,N` → **429 passed, 0 failed** for clang++ and for g++.
+  - Default checks (levels 1, 2, 4 at S and N, 5, large) → 413 passed, 0 failed for `clang++-native`, `g++-native` and `g++-sanitize` (no sanitizer reports).
+  - `objdump -d kernels_a.o | grep -c 'vfmadd\|vfnmadd\|vfmsub'` → 0 for all four primary and native builds.
+  - Large-window case (all ones, 4097 × 4097, r = 2048) → `3f800000` with both compilers, matching the 2026-12-03 reproduction.
+  - Measured peak temporary bytes equal the PLAN.md formulas in every run (the harness exits with status 3 otherwise).
+  - Mutation checks: 10 injected defects (scratch copies, g++) were each detected; see `docs/STATUS.md`.
+- Raw results: none. The `time` command ran only as a format smoke test (unit test, and once on the sanitizer build); its numbers are not results and were not kept.
+- Limitations: version B does not exist, so level 3 and every A/B comparison are pending (V-004). Level 4 samples 1,000 K1 positions and 64 K2 rows per shape, not every element.
+
+## 2026-12-04 — V-003 revised after owner review (correctness and static code inspection; **not a benchmark**)
+
+- Same host as the earlier 2026-12-04 entry. Builds: `build.sh` (variant primary), `--native`, `COMPILERS=g++ ... --sanitize`; build ids are printed by `v001_harness info`.
+- `check.py --shapes S,M,L,N` → 429 passed, 0 failed (clang++ 18.1.3, g++ 13.3.0). Native builds and the g++ sanitizer build → 413 passed each. `v001_harness selftest` → ok for all five builds.
+- Review item 6 (static only): before the change, `k1_a` contained 2 (clang++) and 3 (g++) integer `div` instructions, from `(y + dy) % slots` in the `dy` loop, which runs once per `W−k+1` float additions. After the change, there are 0, and the same row loops are reported vectorized (clang `-Rpass=loop-vectorize`, g++ `-fopt-info-vec-optimized`). Whether the division had a measurable runtime cost was not timed.
+- `time` ran only in unit tests and format smoke tests; no numbers were kept or reported.
+
