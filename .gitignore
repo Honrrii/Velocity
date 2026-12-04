@@ -12,3 +12,6 @@ results/
 *.profraw
 *.profdata
 .DS_Store
+
+# V-001 harness build outputs (experiments/V-001/harness/build.sh)
+experiments/V-001/harness/build/
