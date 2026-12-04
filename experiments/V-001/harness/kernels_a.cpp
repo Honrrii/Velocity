@@ -21,7 +21,7 @@ void k1_a(const float* in, std::size_t h, std::size_t w, int radius, float* out)
 
     // Stage 2: vertical sums and one division per output element.
     const float norm = k1_divisor(k);
-    for (std::size_t y = 0; y < h_out; ++y) k1_vsum_row(hs.data(), h, y, k, w_out, norm, out + y * w_out);
+    for (std::size_t y = 0; y < h_out; ++y) k1_vsum_row(hs.data(), h, y, k, w_out, norm, out + y * w_out);  // no wrap: y + k <= h
 }
 
 float k2_a(const float* in, std::size_t h, std::size_t w, float* row_sums) {

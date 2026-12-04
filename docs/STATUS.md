@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR; V-001b still blocked on source access)
+Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR #3, revised after the owner's review; V-001b still blocked on source access)
 
 ## Verified completed
 
@@ -15,7 +15,8 @@ Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR; V-
 - `V-003` C++ baseline harness, on branch `claude/V-003-cpp-harness` (draft PR), in `experiments/V-001/harness/`:
   - Version A of K1 and K2 (staged; every intermediate a full image), the SplitMix64 generator, and a counting `std::vector` allocator that measures peak live temporary bytes. Every run checks the measured peak against the PLAN.md section 3 formula.
   - `build.sh` builds with the PLAN.md flags for clang++ 18.1.3 and g++ 13.3.0 and writes a `BUILD_INFO.txt` flag-audit record. `check.py` implements PLAN.md section 5 levels 1, 2, 4 and 5 plus the k = 4097 divisor case against `reference.py`.
-  - Raw-results CSV format `v001-raw-1` and a `time` command, **smoke-tested only**. Level 3 (A ≡ B) and the statistics wait for version B (V-004).
+  - Raw-results CSV format `v001-raw-2` and a `time` command, **smoke-tested only**. Level 3 (A ≡ B) and the statistics wait for version B (V-004).
+  - Owner review of PR #3 (2026-12-04): approved the row-wise version A, x-innermost traversal, shared row helpers, early temporary release and standard-library-only dependencies. Requested 8 changes, all applied in the PR: build variant and build id in every raw row, with sanitizer builds unable to time; per-call peak and live-byte validation (`valid`, `invalid_reason`); `experiments/V-001/results/` tracked; checked size arithmetic; timing only on the reproducible SplitMix64 input; K1 vertical helper without modulo; quoted Bash arrays; documented initialization and instrumentation costs, with a stronger-control backlog item.
   - **No benchmarks have been run.** No executable Velocity compiler exists yet.
 
 ## Blocked
@@ -42,11 +43,20 @@ Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR; V-
 - Confirm K2 as the second preselected kernel, and the conservative gate (both M and L, both compilers).
 - How to unblock V-001b: attach `modular/modular` read-only to the scheduled task's repository scope (or approve a pinned shallow clone), or run V-001b in an attended session where web-fetch approvals can be granted.
 - Whether Halide and/or Futhark may be installed as specialist baselines (new dependencies need approval).
-- V-003 (PR): confirm the loop structure of version A. Each stage is computed row by row with `x` innermost (the vectorizable form PLAN.md section 0 rule 2 allows), and version B is to reuse the same row helpers, so A and B differ only in the memory plan. The alternative, a per-element accumulation order in A, would make A slower for reasons unrelated to the temporary. This affects RQ1 fairness.
+- V-003 version A loop structure: **approved by the owner 2026-12-04** (PR #3 review).
+- Triage the stronger C++ control (backlog, review item 8): reported only, or part of the RQ1 gate (the latter is a scoring change and needs an ADR).
 
 ## Last agent run
 
-- 2026-12-04, scheduled Claude Code session. No open PRs; V-002 was merged as PR #2. V-001b is still blocked: this session's GitHub scope is still `Honrrii/Velocity` only. Took the next unblocked P0 item, **V-003**, and implemented version A of the C++ harness (details above).
+- 2026-12-04, Claude Code session (owner review of PR #3, items 1–8). Applied on PR #3 only; V-004 not started; no benchmarks; numeric contract unchanged.
+  - Tests: `python -m unittest discover -s tests -v` → 70 tests, all passed (58 before + 12 new regression tests; about 30 s).
+  - Correctness after the changes: `check.py --shapes S,M,L,N` → 429 passed, 0 failed for both clang++ and g++ primary builds. `clang++-native`, `g++-native` and `g++-sanitize` builds each passed 413 default checks. `selftest` passed for all five builds. `objdump` showed 0 FMA instructions and 0 integer divisions in `k1_a` for all four primary and native builds (before the item 6 change, there were 2 integer divisions with clang++ and 3 with g++).
+  - Mutation checks (scratch copies, g++): the 10 earlier mutations and one new one (removing the K1 helper's wrap) were each caught; the new one only by `selftest`, because version A never wraps.
+  - Limitations: the clang++ sanitizer build still cannot link here (the ASan runtime is missing). clang++ `-march=native` warns about an AVX10.1 feature combination on this host. Sizes that are representable but exceed available memory are not rejected before allocation.
+
+## Earlier agent runs
+
+- 2026-12-04 (earlier), scheduled Claude Code session. No open PRs; V-002 was merged as PR #2. V-001b is still blocked: this session's GitHub scope is still `Honrrii/Velocity` only. Took the next unblocked P0 item, **V-003**, and implemented version A of the C++ harness (details above).
   - Tests: `python -m unittest discover -s tests -v` → 58 tests, all passed (45 existing + 13 new; about 14 s, most of it building with both compilers).
   - Correctness, beyond the unit tests: `check.py --levels 1,2,4,5,large --shapes S,M,L,N` → 429 checks passed for both the clang++ and g++ primary builds. The `--native` builds of both compilers and a g++ ASan/UBSan build passed the default checks (413 each). `objdump` found no FMA instructions in any kernel object.
   - Mutation checks (scratch copies, g++): 10 injected defects were each caught by `check.py`: binary64 divisor, reciprocal multiply, short window, FMA in the affine map, sequential lane combine, wrong tail lane, s1 not released (peak mismatch), reversed total, wrong generator constant, swapped sample draw.

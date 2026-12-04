@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <new>
+#include <optional>
 #include <vector>
 
 namespace v001 {
@@ -120,18 +122,23 @@ inline float k1_divisor(int k) {
     return static_cast<float>(static_cast<std::int64_t>(k) * static_cast<std::int64_t>(k));
 }
 
-// K1 vertical sum and normalization for output row y. Horizontal-sum rows are
-// stored in `slots` rows of w_out floats starting at `base`; input row y + dy
-// is in slot (y + dy) % slots. Version A passes slots = H (a full image, no
-// wrap-around); version B (V-004) passes slots = k (a ring buffer). dst is the
-// output row and is used as the accumulator:
+// K1 vertical sum and normalization for one output row. Horizontal-sum rows
+// are stored in `slots` rows of w_out floats starting at `base`. The k rows
+// summed are slots first_slot, first_slot + 1, ..., wrapping from slots - 1 to
+// 0. Version A passes slots = H and first_slot = y (a full image; the wrap
+// never happens); version B (V-004) is to pass slots = k and first_slot = y % k
+// (a ring buffer). The wrap is a compare per row of hs, not a division
+// (owner review of PR #3, item 6). Requires first_slot < slots and k <= slots.
+// dst is the output row and is used as the accumulator:
 // dst[x] = (((0 + hs[y][x]) + hs[y+1][x]) + ... + hs[y+k-1][x]) / norm.
-inline void k1_vsum_row(const float* base, std::size_t slots, std::size_t y, int k,
+inline void k1_vsum_row(const float* base, std::size_t slots, std::size_t first_slot, int k,
                         std::size_t w_out, float norm, float* dst) {
     for (std::size_t x = 0; x < w_out; ++x) dst[x] = 0.0f;
+    std::size_t slot = first_slot;
     for (int dy = 0; dy < k; ++dy) {
-        const float* src = base + ((y + static_cast<std::size_t>(dy)) % slots) * w_out;
+        const float* src = base + slot * w_out;
         for (std::size_t x = 0; x < w_out; ++x) dst[x] += src[x];
+        if (++slot == slots) slot = 0;
     }
     for (std::size_t x = 0; x < w_out; ++x) dst[x] /= norm;
 }
@@ -167,27 +174,63 @@ inline float k2_row_sum(const float* p, std::size_t n) {
     return ((l[0] + l[1]) + (l[2] + l[3])) + ((l[4] + l[5]) + (l[6] + l[7]));
 }
 
-// ---------------------------------------------------------------- analytic peaks (PLAN.md section 3)
+// ---------------------------------------------------------------- checked arithmetic
+//
+// Owner review of PR #3, item 4: every size derived from user-supplied
+// dimensions is computed with overflow checks before anything is allocated or
+// indexed. A byte count is valid only if it also fits in std::ptrdiff_t, the
+// largest object size std::vector and pointer arithmetic can address.
 
-inline std::size_t k1_peak_temp_bytes(char version, std::size_t h, std::size_t w, int radius) {
-    const std::size_t k = 2 * static_cast<std::size_t>(radius) + 1;
-    const std::size_t w_out = w - k + 1;
-    return (version == 'A' ? h : k) * w_out * sizeof(float);
+inline std::optional<std::size_t> checked_mul(std::size_t a, std::size_t b) {
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) return std::nullopt;
+    return a * b;
 }
 
-inline std::size_t k2_peak_temp_bytes(char version, std::size_t h, std::size_t w) {
+inline std::optional<std::size_t> checked_add(std::size_t a, std::size_t b) {
+    if (b > std::numeric_limits<std::size_t>::max() - a) return std::nullopt;
+    return a + b;
+}
+
+// Bytes of n floats, or nullopt if that overflows or exceeds PTRDIFF_MAX.
+inline std::optional<std::size_t> float_bytes(std::size_t n) {
+    const auto b = checked_mul(n, sizeof(float));
+    if (!b || *b > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max())) return std::nullopt;
+    return b;
+}
+
+// ---------------------------------------------------------------- analytic peaks (PLAN.md section 3)
+//
+// nullopt means the dimensions are invalid (window larger than the image, K2
+// smaller than 3 x 3, an unknown version) or a size overflows.
+
+inline std::optional<std::size_t> k1_peak_temp_bytes(char version, std::size_t h, std::size_t w, int radius) {
+    if (radius < 0 || (version != 'A' && version != 'B')) return std::nullopt;
+    const auto k2 = checked_mul(2, static_cast<std::size_t>(radius));
+    const auto k = k2 ? checked_add(*k2, 1) : std::nullopt;
+    if (!k || *k > h || *k > w) return std::nullopt;
+    const std::size_t w_out = w - *k + 1;
+    const auto n = checked_mul(version == 'A' ? h : *k, w_out);
+    return n ? float_bytes(*n) : std::nullopt;
+}
+
+inline std::optional<std::size_t> k2_peak_temp_bytes(char version, std::size_t h, std::size_t w) {
+    if (h < 3 || w < 3 || (version != 'A' && version != 'B')) return std::nullopt;
     const std::size_t w_out = w - 2;
-    return (version == 'A' ? (h + (h - 2)) : 3) * w_out * sizeof(float);
+    const auto rows = version == 'A' ? checked_add(h, h - 2) : std::optional<std::size_t>(3);
+    const auto n = rows ? checked_mul(*rows, w_out) : std::nullopt;
+    return n ? float_bytes(*n) : std::nullopt;
 }
 
 // ---------------------------------------------------------------- kernels (kernels_a.cpp)
 
 // K1 version A. in: h x w row-major; out: (h-k+1) x (w-k+1). Requires
-// k = 2*radius + 1 <= min(h, w). in and out must not overlap.
+// k = 2*radius + 1 <= min(h, w), h*w*4 bytes addressable (the harness checks
+// this with the functions above before calling), and in, out disjoint.
 void k1_a(const float* in, std::size_t h, std::size_t w, int radius, float* out);
 
 // K2 version A. in: h x w; row_sums: h-2 values. Returns the total. Requires
-// h >= 3 and w >= 3. in and row_sums must not overlap.
+// h >= 3, w >= 3, the peak size representable (checked by the harness), and
+// in, row_sums disjoint.
 float k2_a(const float* in, std::size_t h, std::size_t w, float* row_sums);
 
 }  // namespace v001

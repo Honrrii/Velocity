@@ -44,3 +44,10 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
 - Raw results: none. The `time` command ran only as a format smoke test (unit test, and once on the sanitizer build); its numbers are not results and were not kept.
 - Limitations: version B does not exist, so level 3 and every A/B comparison are pending (V-004). Level 4 samples 1,000 K1 positions and 64 K2 rows per shape, not every element.
 
+## 2026-12-04 — V-003 revised after owner review (correctness and static code inspection; **not a benchmark**)
+
+- Same host as the earlier 2026-12-04 entry. Builds: `build.sh` (variant primary), `--native`, `COMPILERS=g++ ... --sanitize`; build ids are printed by `v001_harness info`.
+- `check.py --shapes S,M,L,N` → 429 passed, 0 failed (clang++ 18.1.3, g++ 13.3.0). Native builds and the g++ sanitizer build → 413 passed each. `v001_harness selftest` → ok for all five builds.
+- Review item 6 (static only): before the change, `k1_a` contained 2 (clang++) and 3 (g++) integer `div` instructions, from `(y + dy) % slots` in the `dy` loop, which runs once per `W−k+1` float additions. After the change, there are 0, and the same row loops are reported vectorized (clang `-Rpass=loop-vectorize`, g++ `-fopt-info-vec-optimized`). Whether the division had a measurable runtime cost was not timed.
+- `time` ran only in unit tests and format smoke tests; no numbers were kept or reported.
+
