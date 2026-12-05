@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / 'experiments' / 'V-001' / 'harness'
 PLAN_FLAGS = '-std=c++20 -O3 -ffp-contract=off -fno-fast-math'
 RAW_HEADER = ('schema,kernel,version,H,W,radius,seed,input,compiler,build_variant,build_id,launch,phase,call,'
-              'seconds,minflt,peak_temp_bytes,expected_peak_temp_bytes,live_temp_bytes_after,valid,invalid_reason')
+              'block,position,seconds,minflt,peak_temp_bytes,expected_peak_temp_bytes,live_temp_bytes_after,'
+              'temp_allocations,expected_temp_allocations,valid,invalid_reason')
 
 _spec = importlib.util.spec_from_file_location('v001_check', HARNESS / 'check.py')
 check = importlib.util.module_from_spec(_spec)
@@ -178,7 +179,7 @@ class HarnessTests(unittest.TestCase):
                 self.assertIn('variant: primary', info)
                 self.assertIn(f"build_id: {info_of(binary(cxx))['build_id']}", info)
                 cmds = [line.strip() for line in info.splitlines() if line.startswith('  ')]
-                self.assertEqual(len(cmds), 4)  # kernels, driver, build_info, link
+                self.assertEqual(len(cmds), 9)  # 7 compiles (kernels A, A+, B, driver, build_info, 2 poison units), 2 links
                 flags = {c.split(' -c ')[0] if ' -c ' in c else None for c in cmds} - {None}
                 self.assertEqual(len(flags), 1, 'kernel and driver compiled with different flags')
                 for c in cmds:
@@ -204,7 +205,8 @@ class HarnessTests(unittest.TestCase):
                 self.assertEqual({r['launch'] for r in rows}, {'0', '1'})
                 ident = info_of(binary(cxx))
                 for r in rows:
-                    self.assertEqual(r['schema'], 'v001-raw-2')
+                    self.assertEqual(r['schema'], 'v001-raw-3')
+                    self.assertEqual((r['temp_allocations'], r['expected_temp_allocations']), ('1', '1'))
                     self.assertEqual(r['input'], 'splitmix64')
                     self.assertEqual(r['build_variant'], 'primary')
                     self.assertEqual(r['build_id'], ident['build_id'])
@@ -219,7 +221,7 @@ class HarnessTests(unittest.TestCase):
 
     def test_rejects_invalid_requests(self):
         bad = [
-            ['run', 'k1', '--shape', '9x9', '--version', 'B'],     # version B is V-004
+            ['run', 'k1', '--shape', '9x9', '--version', 'C'],     # unknown version
             ['run', 'k1', '--shape', '9x9', '--radius', '5'],      # window larger than image
             ['run', 'k2', '--shape', '2x5'],                       # K2 needs 3 x 3
             ['run', 'k3', '--shape', '9x9'],
@@ -283,16 +285,23 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_invalid_calls_are_marked_and_fail_the_run(self):
         # Item 2: a peak mismatch (K1) and a live temporary after the call (K2)
         # are each detected per call, recorded with valid=0, and make the exit status 3.
+        # Since PR #4 review item 1, a failure in the untimed pre-check aborts the run
+        # without rows (tests/test_v004_aplus_b.py), so these mutations start failing
+        # only from the second call on: the pre-check passes and every timed row is checked.
         mutations = [
             ('kernels_a.cpp', '    TempVec<float> hs(h * w_out);\n',
-             '    TempVec<float> hs(h * w_out);\n    { TempVec<float> extra(1); }  // test mutation: +4 bytes peak\n'),
+             '    TempVec<float> hs(h * w_out);\n    static int calls1 = 0;\n'
+             '    if (++calls1 > 1) { TempVec<float> extra(1); }  // test mutation: +4 bytes peak\n'),
             ('kernels_a.cpp', '    release(s3);\n',
-             '    release(s3);\n    (void)CountingAllocator<float>{}.allocate(4);  // test mutation: 16-byte leak\n'),
+             '    release(s3);\n    static int calls2 = 0;\n'
+             '    if (++calls2 > 1) (void)CountingAllocator<float>{}.allocate(4);  // test mutation: 16-byte leak\n'),
         ]
         cxx = COMPILERS[0]
         with tempfile.TemporaryDirectory() as d:
             exe = build_copy(d, cxx, mutations=mutations) / 'v001_harness'
-            for kernel, reason, live in (('k1', 'peak_mismatch', '0'), ('k2', 'temp_leak', '16')):
+            # Each mutation also adds an allocation, so the allocation-count check (V-004) fires too.
+            for kernel, reason, live in (('k1', 'peak_mismatch;alloc_count_mismatch', '0'),
+                                         ('k2', 'temp_leak;alloc_count_mismatch', '16')):
                 with self.subTest(kernel=kernel):
                     path = Path(d) / f'{kernel}.csv'
                     proc = run_bin(exe, 'time', kernel, '--shape', '24x20', '--csv', path, '--warmup', 1,
@@ -305,7 +314,7 @@ class ReviewRegressionTests(unittest.TestCase):
                         self.assertEqual((r['valid'], r['invalid_reason']), ('0', reason))
                         self.assertEqual(r['live_temp_bytes_after'], live)
                     st = check.parse_status(run_bin(exe, 'run', kernel, '--shape', '24x20').stdout)
-                    self.assertEqual(st['status'], reason)
+                    self.assertEqual(st['status'], 'ok')  # a single call is the first call: no failure yet
 
     def test_time_rejects_nonstandard_inputs(self):
         # Item 5: timing inputs are always the reproducible PLAN.md section 2 image.

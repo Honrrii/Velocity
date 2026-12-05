@@ -154,6 +154,17 @@ These extend `docs/BENCHMARK_PROTOCOL.md`; nothing here relaxes it.
 - Failure cases to expect: the ring buffer adds index arithmetic (`mod k`) that may cost more than it saves when the temporary already fits in cache (shape S). At L, A pays page faults for a fresh 256 MiB temporary per call, which may dominate its time; this is a real cost of the idiomatic code, but it is allocator-dependent and is reported via `ru_minflt`.
 - Attribution (added 2026-12-04, owner review of PR #3): a B-over-A speedup can come from avoided zero-initialization of the temporaries, fewer allocations and page faults, and the counting allocator's per-allocation bookkeeping, as well as from cache locality. A result is therefore not to be attributed solely to memory planning. A stronger C++ control that keeps A's full-image plan without redundant initialization is a backlog item for owner triage (`tasks/BACKLOG.md`). This adds no scoring rule and changes no numeric rule.
 
+## 8a. Addendum (2026-12-04): version A+ and the three-way comparison (ADR-0003, Proposed)
+
+This addendum does not change sections 1–8; it records what ADR-0003 proposes on top of them, pending owner acceptance.
+
+- **A+** is version A with temporaries default-initialized instead of zero-filled. Same stages, loops, helpers and allocation points; same operation order and therefore bit-identical outputs. It isolates the cost of zero-filling.
+- **B** is implemented as section 1 specifies: K1 keeps a ring of k rows of horizontal sums; K2 keeps 3 rows of `s1` and fuses blur, affine map and lane sums per output row. B uses the same default-initializing allocator as A+.
+- Level 3 of section 5 becomes **A ≡ A+ ≡ B**, checked element by element in-process (`v001_harness compare`) and inside every timing run. Correctness runs also use poisoned allocations (correctness-only binary `v001_check`) and Valgrind memcheck to expose uninitialized reads.
+- For three versions, the call order is a Williams design (6 block orders), arranged so carry-over is balanced across block boundaries too and rotated by launch, with **24** timed calls per version instead of 21, so that whole cycles are balanced.
+- Proposed scoring: the historical rule (section 7; ADR-0002, its own bootstrap and 95 % interval) is kept and required. In addition, B must meet the same runtime criterion against A and A+ on the same kernel, using a paired, launch-stratified circular block bootstrap with a Bonferroni adjustment over the two kernels (97.5 % interval). The thresholds, gate shapes and compilers are unchanged. All of this is fixed before any measurement, in `experiments/V-001/analysis/analyze.py`.
+- **No timing measurements have been taken**, and none may be taken for RQ1 before the owner accepts ADR-0003.
+
 ## 9. What this plan does not do
 
 - No C++ code (V-003 builds the harness and A; V-004 adds B). No Rust (V-005), no Halide or Futhark (new dependencies, need owner approval).

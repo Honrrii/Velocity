@@ -21,5 +21,16 @@ class RepositoryStructureTests(unittest.TestCase):
         self.assertIn('V-001', (ROOT / 'tasks/BACKLOG.md').read_text(encoding='utf-8'))
 
 
+class WorkflowTests(unittest.TestCase):
+    def test_ci_runs_valgrind_and_cannot_skip_it(self):
+        # Owner review of PR #4 revision 2, item 4: approved correctness-only dependency.
+        ci = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+        self.assertIn('sudo apt-get install -y valgrind', ci)
+        self.assertIn("V001_REQUIRE_VALGRIND: '1'", ci)
+        self.assertIn('memcheck.sh experiments/V-001/harness/build/g++/v001_harness', ci)
+        self.assertIn('memcheck.sh experiments/V-001/harness/build/clang++/v001_harness', ci)
+        self.assertIn('permissions:\n  contents: read', ci)
+
+
 if __name__ == '__main__':
     unittest.main()

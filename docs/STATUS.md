@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR #3, revised after the owner's review; V-001b still blocked on source access)
+Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 after the owner's second review: analysis safeguards, Valgrind in CI, formal runner prepared; no benchmarks; ADR-0003 still Proposed; V-001b still blocked on source access)
 
 ## Verified completed
 
@@ -9,15 +9,31 @@ Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR #3,
 - Basic structural checks provided (not a compiler).
 - `V-001` research matrix (`docs/RESEARCH_MATRIX.md`) merged to `main` via PR #1 (merge commit `1912b23`). The backlog checkbox is the owner's to tick after verification.
 - `V-002` experiment plan (`experiments/V-001/PLAN.md`, `experiments/V-001/reference.py`, ADR-0002 *Proposed*) merged to `main` via PR #2 (merge commit `831b56d`). The backlog checkbox is the owner's to tick; ADR-0002 is still *Proposed*.
+- `V-003` C++ harness with version A (`experiments/V-001/harness/`) merged to `main` via PR #3 (merge commit `cbf6165`), after the owner's 8-item review. The backlog checkbox is the owner's to tick.
 
 ## In progress (awaiting owner review; not merged)
 
-- `V-003` C++ baseline harness, on branch `claude/V-003-cpp-harness` (draft PR), in `experiments/V-001/harness/`:
-  - Version A of K1 and K2 (staged; every intermediate a full image), the SplitMix64 generator, and a counting `std::vector` allocator that measures peak live temporary bytes. Every run checks the measured peak against the PLAN.md section 3 formula.
-  - `build.sh` builds with the PLAN.md flags for clang++ 18.1.3 and g++ 13.3.0 and writes a `BUILD_INFO.txt` flag-audit record. `check.py` implements PLAN.md section 5 levels 1, 2, 4 and 5 plus the k = 4097 divisor case against `reference.py`.
-  - Raw-results CSV format `v001-raw-2` and a `time` command, **smoke-tested only**. Level 3 (A ≡ B) and the statistics wait for version B (V-004).
-  - Owner review of PR #3 (2026-12-04): approved the row-wise version A, x-innermost traversal, shared row helpers, early temporary release and standard-library-only dependencies. Requested 8 changes, all applied in the PR: build variant and build id in every raw row, with sanitizer builds unable to time; per-call peak and live-byte validation (`valid`, `invalid_reason`); `experiments/V-001/results/` tracked; checked size arithmetic; timing only on the reproducible SplitMix64 input; K1 vertical helper without modulo; quoted Bash arrays; documented initialization and instrumentation costs, with a stronger-control backlog item.
-  - **No benchmarks have been run.** No executable Velocity compiler exists yet.
+- `V-004` on branch `claude/V-004-aplus-b` (draft PR). The owner approved a stronger C++ control "in principle" as part of the eventual RQ1 criteria and asked for an ADR, A+ and B implementations, and validation, with **no formal benchmarking until the ADR is approved**.
+  - **ADR-0003 (Proposed)**, `docs/decisions/0003-three-way-rq1-comparison.md`. It defines three implementations (A unchanged; A+ = A without zero-fill; B = rolling buffers), plus fairness rules, instrumentation controls (same counting allocator, allocation counts checked, poisoned allocations in correctness runs), and A ≡ A+ ≡ B correctness. It proposes a Williams design with 24 calls per version, the pairwise bootstrap statistics, and RQ1 criteria. The historical B-vs-A rule is kept verbatim, and B must also beat A+ by the same criterion on the same kernel. Thresholds are pre-registered. It also contains the analytic memory tables.
+  - **Code:** `kernels_aplus.cpp`, `kernels_b.cpp`, a default-initializing allocator, `RingCursor`, and the fused K2 helper in `v001.hpp`. In the driver: a `compare` command (level 3), `--poison`, a per-call allocation-count check, the three-version timing order with untimed equivalence pre- and post-checks, and raw schema `v001-raw-3`. `check.py` covers levels 1–5 for every version.
+  - Version A is unchanged in source and in object code.
+  - **Owner review of PR #4 (2026-12-04).** Approved: the A / A+ / B strategy, K1 rolling buffers, K2 fusion and the unchanged A. Approved in principle: rule 7.1, 24 Williams-design calls per version per launch, an uncounted instrumentation variant, and A++ deferred outside the gate. All 8 requested changes are applied in PR #4:
+    1. pre-check validity enforced, with no rows written on failure;
+    2. paired, launch-stratified circular block bootstrap (runs of one schedule cycle) pre-registered;
+    3. Bonferroni over the two kernels for rule 7.1, with the historical 95 % rule kept and also required;
+    4. poisoning confined to a correctness-only binary `v001_check`, so the timing binary `v001_harness` uses the library's allocation functions;
+    5. Valgrind memcheck (`memcheck.sh`) as independent uninitialized-read validation; MSan not feasible here; a CI step proposed;
+    6. `experiments/V-001/analysis/analyze.py` with synthetic-data tests;
+    7. block orders rearranged so carry-over is balanced across block boundaries, launch rotation, and a launch-major run order;
+    8. `build.sh --uncounted` (supplementary only).
+  - **Owner review of revision 2 (2026-12-05).** Approved in principle: the paired circular block bootstrap with six-block runs, Bonferroni 97.5 % intervals, keeping the historical 95 % rule, the schedule and launch rotation, the uncounted variant, deferring A++, and Valgrind as a correctness-only CI dependency. Six safeguards were requested, all applied in PR #4 revision 3:
+    1. `analyze.py` re-checks raw accounting against independent formulas and refuses inconsistent rows;
+    2. the pre-registered input seed 1 is enforced everywhere;
+    3. the gate classification and the statistical interpretation are reported separately;
+    4. CI installs Valgrind, cannot skip the Valgrind test, and runs a full memcheck job;
+    5. synthetic regression tests for these checks;
+    6. `experiments/V-001/run_formal.py` and `results/CHECKLIST.md` (prepared, refuses until ADR-0003 is Accepted, not executed).
+  - **No benchmarks have been run.** ADR-0003 is still *Proposed*; formal measurement waits for the owner's final authorization.
 
 ## Blocked
 
@@ -29,11 +45,13 @@ Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR #3,
 - MLIR's `-one-shot-bufferize` already analyzes in-place buffer reuse (matrix R30). Whether ownership reaches plan selection in Mojo or MLIR is still open (V-001b).
 - **[H]** For any fusion-based hand-tuned version with a rolling buffer, peak temporary bytes are fixed by design. Both preselected RQ1 kernels meet the 20 % memory criterion analytically (K1 at M: 16,744,448 → 40,880 bytes; K2 at M: 33,505,296 → 24,552 bytes). Runtime is the informative RQ1 measurement.
 - **[L]** Version A's measured peak live temporary bytes (counting allocator) equal the PLAN.md section 3 formulas at S, M, L and N for both kernels and both compilers (2026-12-04). This confirms the accounting, not any runtime effect.
+- **[L]** A, A+ and B give bit-identical outputs, equal to the reference, at all small, boundary and non-square shapes, at S, M, L and N, with NaN/Inf and the k = 4097 window, with both compilers. Their measured peaks equal the formulas: at M, K1 r = 2 is 16,744,448 bytes for A and A+ and 40,880 for B; K2 is 33,505,296 and 24,552 (2026-12-04). Correctness and accounting only; nothing about speed.
+- **[L]** CI (`ubuntu-latest`, observed 2026-12-05) builds and checks with g++ 15.2.0, clang 21.1.8 and Valgrind 3.26.0, not the gate compilers (g++ 13.3.0, clang 18.1.3), so its correctness checks complement, and do not replace, the checks the formal runner makes with the gate toolchain. All tests and memcheck passed there too.
 - **[L]** Cloud hardware differs between sessions (2.30 GHz Xeon on 2026-11-25, 2.10 GHz Xeon with AVX-512 and 260 MiB L3 on 2026-12-02). A/B comparisons must stay within one session.
 
 ## Next recommended task
 
-- After V-003 merges: `V-004`, version B of K1 and K2 (ring buffers) in a `kernels_b.cpp` built with the same command as `kernels_a.cpp`, reusing the row helpers in `v001.hpp`; enable level 3 (A ≡ B) and `--versions AB` (ABBA order) in `time`; add the bootstrap statistics of PLAN.md section 6. Only then may a timing comparison be run, within one session.
+- Owner's final review of PR #4 revision 3, acceptance (or not) of ADR-0003, and merge. Then, only with the owner's authorization, the formal run: `python experiments/V-001/run_formal.py --label <label> --authorize "<note>"` on a quiet machine, following `experiments/V-001/results/CHECKLIST.md`.
 - V-001b resumes once the owner unblocks source access (see backlog).
 
 ## Open decisions for the human owner
@@ -44,17 +62,56 @@ Updated: 2026-12-04 (V-002 merged; V-003 C++ harness, version A, in draft PR #3,
 - How to unblock V-001b: attach `modular/modular` read-only to the scheduled task's repository scope (or approve a pinned shallow clone), or run V-001b in an attended session where web-fetch approvals can be granted.
 - Whether Halide and/or Futhark may be installed as specialist baselines (new dependencies need approval).
 - V-003 version A loop structure: **approved by the owner 2026-12-04** (PR #3 review).
-- Triage the stronger C++ control (backlog, review item 8): reported only, or part of the RQ1 gate (the latter is a scoring change and needs an ADR).
+- ADR-0003 revision 3 (Proposed): final acceptance and formal-run authorization. Its methodology was approved in principle on 2026-12-05. Still open: keep or rename the falsified/inconclusive gate labels, now that the statistical interpretation is reported alongside them.
 
 ## Last agent run
+
+- 2026-12-05, Claude Code session (review of PR #4 revision 3: five ways malformed input could still reach `success`; no benchmarks, no V-005, ADR-0003 left Proposed).
+  - All five reproduced first:
+    1. blank build ids with a "clang 18.not-a-version" label gave `success`;
+    2. a reversed CSV gave `success`;
+    3. one consistent `temp_leak` row gave `invalid` but historical `pass`;
+    4. times near 9e307 overflowed the median and gave `success`;
+    5. a malformed quoted field was accepted.
+  - Fixes in `analyze.py`:
+    - build id and compiler label formats are checked, and gate compilers matched by parsed major version;
+    - the row order is verified as written, with exactly one CSV;
+    - invalid gate data is not scored at all;
+    - medians use an overflow-safe midpoint, and every ratio must be finite and positive;
+    - CSV parsing is strict.
+  - After the fixes: 1, 2 and 5 are refused; 3 reports *no conclusion* everywhere; 4 gives ρ ≈ 0.978, so the gate is not met.
+  - Tests: `V001_REQUIRE_VALGRIND=1 python -m unittest discover -s tests` → 162 tests, all passed (16 new regression tests). The synthetic generator now writes launch-major order, as the runner does, and one harness integration test was reordered to match.
+  - Kernel code, numeric contract, thresholds and historical rules unchanged.
+
+## Earlier agent runs
+
+- 2026-12-05, Claude Code session (owner review of PR #4 revision 2, safeguards 1–6; no benchmarks, no V-005, ADR-0003 left Proposed).
+  - Tests: `python -m unittest discover -s tests -v` → 146 tests, all passed (about 2 min); with `V001_REQUIRE_VALGRIND=1`, as in CI, none skipped. Added 16 analysis tests (accounting, numerics, seeds, interpretation), 10 runner tests and 1 workflow test; extended 2 harness tests. Every earlier synthetic test passes unchanged, except that its data now carry formula-consistent accounting fields, and the one invalid-row case now also sets a peak that matches its stated reason.
+  - CI now installs Valgrind (an approved correctness-only dependency) and runs a full memcheck job; the Valgrind test cannot skip there.
+  - Formal runner dry run on this host: all environment checks pass except "ADR-0003 accepted" and (while editing) "git tree clean"; a formal run is refused (exit 2) and nothing is written. **No measurement was taken.**
+  - Kernel code, numeric contract, thresholds and historical rules unchanged.
+
+- 2026-12-04, Claude Code session (owner review of PR #4, items 1–8; no benchmarks, no V-005, ADR not accepted on the owner's behalf).
+  - Tests: `python -m unittest discover -s tests -v` → 119 tests, all passed, none skipped locally (about 2 min). The 87 earlier tests had 2 V-003 tests adapted: one for the new command count; one so that its mutations fail from the second call, because a failure in the pre-check now aborts the run. Added: 6 regression tests in `tests/test_v004_aplus_b.py` and 26 in `tests/test_v004_analysis.py`.
+  - Correctness on fresh builds: `check.py --shapes S,M,L,N` → 2,163 passed, 0 failed on `v001_check` (poisoned) and on `v001_harness`, for clang++ 18.1.3 (`f3a2eb8b19b72cf6`) and g++ 13.3.0 (`ebef36d6e79cfbf0`). Default checks: 2,099 each on both native builds, both uncounted builds and the g++ sanitizer build; level 3 at M on the sanitizer build: 852. `selftest` ok on all seven builds.
+  - Valgrind memcheck (`memcheck.sh`, 68 runs) clean on both primary `v001_harness` binaries. It detects the A+ and B uninitialized-read mutants without poisoning.
+  - Audits: 0 FMA and 0 integer divisions in every kernel object. The A, A+ and B kernel objects are byte-identical to PR #4 revision 1, and A to `main`. `v001_harness` defines no `operator new`.
+  - Mutation sweep (scratch copies, g++, correctness binary): 15 mutants, all caught. That is the 14 earlier ones plus reverting the schedule to revision 1, which `selftest` caught.
+  - Limitations: MSan is unavailable (no runtime, no instrumented C++ library). Valgrind is not in CI (the test skips there). The bootstrap captures serial dependence only up to 6 blocks and only within a session. The timing schedule and analysis have been verified on synthetic data and smoke runs only.
+
+- 2026-12-04, Claude Code session (owner request: V-004 phases 1–3; no formal benchmarking; no V-005).
+  - ADR-0003 drafted (Proposed). A+ and B implemented for K1 and K2; harness, `check.py`, docs and tests extended.
+  - Tests: `python -m unittest discover -s tests -v` → 87 tests, all passed (70 before + 17 in `tests/test_v004_aplus_b.py`; 3 V-003 tests updated for schema `v001-raw-3` and the new build layout).
+  - Correctness: `check.py --shapes S,M,L,N` → 2,163 passed, 0 failed, for each of the clang++ 18.1.3 (build id `cf125965a1151846`) and g++ 13.3.0 (`f799217602a72dfa`) primary builds. Default checks: 2,099 each for `clang++-native`, `g++-native` and `g++-sanitize` (no sanitizer reports); level 3 at M on the sanitizer build passed 852. `selftest` passed for all five builds.
+  - Code audits: 0 FMA and 0 integer divisions in every kernel object. Version A's disassembly is identical to `main` with both compilers. A has exactly 4 more `memset` references than A+ (the 4 value-initialized temporaries).
+  - Mutation checks (scratch copies, g++): 14 injected defects in A+ and B were all caught. They cover ring prologue, overwrite slot, read slot, input row, both cursor wraps, K2 row order, FMA, tail lane, ring size, total order, missing release, and two A+ skipped rows. One further mutant first written for the cursor was equivalent (no behavioural change) and was replaced by a real off-by-one, which was caught.
+  - Limitations: the clang++ sanitizer build cannot link here. The poison check only detects uninitialized reads that reach a checked output. The post-timing output check and the timing protocol were tested only with mutated kernels and smoke runs.
 
 - 2026-12-04, Claude Code session (owner review of PR #3, items 1–8). Applied on PR #3 only; V-004 not started; no benchmarks; numeric contract unchanged.
   - Tests: `python -m unittest discover -s tests -v` → 70 tests, all passed (58 before + 12 new regression tests; about 30 s).
   - Correctness after the changes: `check.py --shapes S,M,L,N` → 429 passed, 0 failed for both clang++ and g++ primary builds. `clang++-native`, `g++-native` and `g++-sanitize` builds each passed 413 default checks. `selftest` passed for all five builds. `objdump` showed 0 FMA instructions and 0 integer divisions in `k1_a` for all four primary and native builds (before the item 6 change, there were 2 integer divisions with clang++ and 3 with g++).
   - Mutation checks (scratch copies, g++): the 10 earlier mutations and one new one (removing the K1 helper's wrap) were each caught; the new one only by `selftest`, because version A never wraps.
   - Limitations: the clang++ sanitizer build still cannot link here (the ASan runtime is missing). clang++ `-march=native` warns about an AVX10.1 feature combination on this host. Sizes that are representable but exceed available memory are not rejected before allocation.
-
-## Earlier agent runs
 
 - 2026-12-04 (earlier), scheduled Claude Code session. No open PRs; V-002 was merged as PR #2. V-001b is still blocked: this session's GitHub scope is still `Honrrii/Velocity` only. Took the next unblocked P0 item, **V-003**, and implemented version A of the C++ harness (details above).
   - Tests: `python -m unittest discover -s tests -v` → 58 tests, all passed (45 existing + 13 new; about 14 s, most of it building with both compilers).
