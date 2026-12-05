@@ -1,6 +1,6 @@
 # Experiment V-001 — C++ harness: versions A, A+ and B (tasks V-003, V-004)
 
-Status: versions **A** (idiomatic staged), **A+** (staged, no zero-fill) and **B** (rolling buffers) of both kernels are implemented and correctness-checked. The three-way comparison is defined in ADR-0003 (*Proposed*). **No timing results exist.** The `time` command fixes the raw-results format and call order before any measurement. It has only been smoke-tested, and formal benchmarking waits for the owner to accept ADR-0003.
+Status: versions **A** (idiomatic staged), **A+** (staged, no zero-fill) and **B** (rolling buffers) of both kernels are implemented and correctness-checked. The three-way comparison is defined in ADR-0003 (*Proposed*). **No timing results exist.** The `time` command fixes the raw-results format and call order before any measurement, and the pre-registered analysis (`../analysis/analyze.py`) is written and tested on synthetic data. Both have only been smoke-tested. Formal benchmarking waits for the owner to accept ADR-0003 (revision 2, after the PR #4 review).
 
 Specification: [`../PLAN.md`](../PLAN.md). Bit-exact oracle: [`../reference.py`](../reference.py). Numeric policy: ADR-0002 (*Proposed*). Three-way methodology and proposed RQ1 criteria: ADR-0003 (*Proposed*).
 
@@ -12,8 +12,11 @@ Specification: [`../PLAN.md`](../PLAN.md). Bit-exact oracle: [`../reference.py`]
 | `kernels_a.cpp` | Version A: staged, every intermediate a full zero-filled image. **Unchanged since PR #3** (source hash pinned by a test; object code verified identical, see below) |
 | `kernels_aplus.cpp` | Version A+: `kernels_a.cpp` with `TempVecNoInit` instead of `TempVec`, nothing else (checked textually by a test) |
 | `kernels_b.cpp` | Version B: K1 ring of k rows of horizontal sums; K2 ring of 3 rows of `s1`, with blur, affine map and lane sums fused per output row |
-| `harness.cpp` | CLI: `gen`, `run`, `compare` (level 3), `time` (raw CSV), `info`, `selftest`; poisoned-allocation mode |
-| `build.sh` | Builds all versions with the PLAN.md section 6 flags for each available compiler; generates `build_info.cpp`; writes `BUILD_INFO.txt` |
+| `harness.cpp` | CLI: `gen`, `run`, `compare` (level 3), `time` (raw CSV), `info`, `selftest` |
+| `poison_none.cpp`, `poison_alloc.cpp` | Linked into `v001_harness` and `v001_check` respectively. Only `poison_alloc.cpp` replaces `operator new`/`delete` (for `--poison`) |
+| `memcheck.sh` | Valgrind memcheck over all versions (independent uninitialized-read validation) |
+| `../analysis/analyze.py` | Pre-registered RQ1 analysis: validation, paired block bootstrap, decision rules (ADR-0003 sections 5–7) |
+| `build.sh` | Builds all versions with the PLAN.md section 6 flags for each available compiler; links `v001_harness` and `v001_check`; generates `build_info.cpp`; writes `BUILD_INFO.txt` |
 | `check.py` | PLAN.md section 5 levels 1–5 and the large-window case for every version, against `reference.py` |
 
 ## Build
@@ -22,22 +25,28 @@ Specification: [`../PLAN.md`](../PLAN.md). Bit-exact oracle: [`../reference.py`]
 experiments/V-001/harness/build.sh              # primary: clang++ and g++
 experiments/V-001/harness/build.sh --native     # secondary: adds -march=native (reported only)
 COMPILERS=g++ experiments/V-001/harness/build.sh --sanitize   # ASan + UBSan, correctness only
+experiments/V-001/harness/build.sh --uncounted  # counters compiled out; supplementary instrumentation control
 ```
 
-Primary flags (PLAN.md section 6): `-std=c++20 -O3 -ffp-contract=off -fno-fast-math`, plus `-Wall -Wextra`, which do not affect code generation. Output: `build/<compiler>[-variant]/v001_harness` (`build/` is git-ignored). `BUILD_INFO.txt` records the variant, build id, compiler version and the exact, shell-quoted commands; this is the level 7 flag-audit record.
+Primary flags (PLAN.md section 6): `-std=c++20 -O3 -ffp-contract=off -fno-fast-math`, plus `-Wall -Wextra`, which do not affect code generation. Output: `build/<compiler>[-variant]/` (`build/` is git-ignored).
+
+Each build directory gets **two binaries linked from the same object files** (PR #4 review item 4):
+- `v001_harness`: the C++ library's ordinary `operator new`/`delete`. This is the only binary that may time.
+- `v001_check`: additionally links `poison_alloc.o`, which replaces the global allocation functions so that `--poison` works. Correctness only; its `time` refuses. `BUILD_INFO.txt` records the variant, build id, compiler version and the exact, shell-quoted commands; this is the level 7 flag-audit record.
 
 The three kernel files, the driver and the generated `build_info.cpp` are separate translation units, compiled with one flag set and linked once, with no LTO (ADR-0003 section 2). So no kernel can be inlined into the timing loop or into another version. `BUILD_DIR`, the source path and compiler paths may contain spaces (every command is a quoted Bash array).
 
-**Build identity.** Each build has a *variant* (`primary`, `native` or `sanitize`) and a 16-hex-digit *build id*: the start of a SHA-256 over the variant, the compiler's version line, the flags, the compiler's predefined macros under those flags (which records what `-march=native` resolved to on the build host), and the SHA-256 of each source file. The inputs are kept in `build_id_input.txt`. Both are compiled into the binary (`v001_harness info`) and written into every raw timing row. Rebuilding the same sources with the same compiler and flags on the same host gives the same id.
+**Build identity.** Each build has a *variant* (`primary`, `native`, `sanitize` or `uncounted`) and a 16-hex-digit *build id*: the start of a SHA-256 over the variant, the compiler's version line, the flags, the compiler's predefined macros under those flags (which records what `-march=native` resolved to on the build host), and the SHA-256 of each source file. The inputs are kept in `build_id_input.txt`. Both are compiled into the binary (`v001_harness info`) and written into every raw timing row. Rebuilding the same sources with the same compiler and flags on the same host gives the same id.
 
 ## Correctness
 
 ```sh
-python experiments/V-001/harness/check.py --binary experiments/V-001/harness/build/clang++/v001_harness
+python experiments/V-001/harness/check.py --binary experiments/V-001/harness/build/g++/v001_check --shapes S,M,L,N
 python experiments/V-001/harness/check.py --binary experiments/V-001/harness/build/g++/v001_harness --shapes S,M,L,N
+experiments/V-001/harness/memcheck.sh experiments/V-001/harness/build/g++/v001_harness
 ```
 
-Every kernel run in `check.py` uses `--poison` and checks the status line against independent Python formulas: the peak temporary bytes from `reference.py`, and the allocation count from ADR-0003.
+Before any timing, `check.py` must pass on both binaries: on `v001_check`, where every kernel run uses `--poison`, and on `v001_harness`, the binary that is timed. `check.py` reads the binary's capabilities from `info`. Each status line is checked against independent Python formulas: the peak temporary bytes from `reference.py`, and the allocation count from ADR-0003. For an `uncounted` build only outputs are checked.
 
 | PLAN.md level | What is checked, for each of A, A+, B |
 |---|---|
@@ -56,10 +65,12 @@ Every `run`, every `compare` call and every timed call also checks the measured 
 - the K1 vertical helper with a full-image and a ring layout;
 - the **ring-schedule audit**: simulating `RingCursor` as `kernels_b.cpp` uses it, for ring sizes 1–9 and up to 4n + 3 steps, every slot read by output row y holds input row y + dy, and no slot is overwritten before the last output row that reads it;
 - the fused K2 helper against the unfused row-helper chain, bitwise, for row lengths 1–70;
-- the Williams design properties;
+- the schedule properties: within-block Williams balance, cyclic carry-over balance across block boundaries, and launches 0–2 starting with different versions;
 - the overflow guards.
 
-**Poisoned allocation (`--poison`, correctness only).** While a kernel runs, the driver's replacement `operator new` fills every fresh allocation with `0xFF` bytes, a NaN pattern. A read of a temporary element before it is written would put NaN into a checked output. The replacement lives in `harness.cpp`, so the kernel object files are unaffected. Without `--poison` it is plain `malloc`/`free`, identical for every version. `time` refuses `--poison`. Limit: a read whose value never reaches a checked output is not detected (ADR-0003, Consequences).
+**Poisoned allocation (`v001_check --poison`, correctness only).** While a kernel runs, `poison_alloc.cpp`'s replacement `operator new` fills every fresh allocation with `0xFF` bytes, a NaN pattern. A read of a temporary element before it is written would put NaN into a checked output. The kernel object files are the same in both binaries. Limit: a read whose value never reaches a checked output is not detected.
+
+**Valgrind memcheck (`memcheck.sh`, PR #4 review item 5).** Memcheck is an independent, bit-precise definedness check on the ordinary `v001_harness`. It covers 68 runs over all versions: small, boundary, non-square and medium shapes, plus NaN/Inf. `--quick` runs a 24-run subset, which the unit test uses. Valgrind does not support AVX-512, so use a primary build, not `--native`. MSan is not available here (no runtime, no instrumented C++ library). Valgrind is a system tool, not a project dependency; a CI step for it awaits the owner's approval (ADR-0003 section 3.6).
 
 ## CLI
 
@@ -72,8 +83,8 @@ v001_harness compare  k1|k2 --shape HxW [--seed S] [--radius R] [--fill ...] [--
                       [--versions A,A+,B] [--poison]
 v001_harness time     k1|k2 --shape HxW [--seed S] [--radius R] --csv FILE
                       [--launch L] [--warmup N] [--calls N] [--versions A,A+,B]
-v001_harness info                       build variant, build id, compiler
-v001_harness selftest                   helper, ring-schedule, Williams and overflow self-checks
+v001_harness info                       build variant, build id, compiler, poison support, accounting
+v001_harness selftest                   helper, ring-schedule, schedule and overflow self-checks
 ```
 
 Defaults: seed 1, radius 2, fill `splitmix`, version A for `run` and `time`, all three for `compare`, warm-up 3 blocks. The default number of timed calls per version is 21 for one or two versions and 24 for three (ADR-0003 section 5). Numbers are decimal, or hexadecimal with a `0x` prefix.
@@ -82,7 +93,8 @@ Exit codes: 0 ok, 1 selftest failure, 2 usage error, 3 a validity check failed (
 - unknown or repeated versions;
 - dimensions that are invalid for the kernel;
 - any input, output or temporary byte count that overflows `size_t` or exceeds `PTRDIFF_MAX` (checked before anything is allocated or indexed);
-- `time` from a `sanitize` build or a sanitizer-instrumented binary;
+- `--poison` in `v001_harness`;
+- `time` in `v001_check`, from a `sanitize` build, or from a sanitizer-instrumented binary;
 - `time` with `--fill ones`, `--inject` or `--poison`;
 - three-version `time` with a call count that is not a multiple of 6;
 - `time` appending to a CSV whose header is not the current schema's.
@@ -105,17 +117,17 @@ Dump and sample files begin with one header line, `# <schema> kernel=… version
   | `input` | always `splitmix64`: the PLAN.md section 2 image for `seed`; every timing input is reproducible from `seed`, `H`, `W` |
   | `build_variant`, `build_id` | from the build (see Build identity); `sanitize` builds cannot write rows |
   | `phase`, `call` | `warmup` or `timed`; `call` counts from 0 within its phase and version |
-  | `block`, `position` | block index (warm-up blocks included) and position of the call within its block; with two or three versions, block b uses order sequence b mod 2 (ABBA) or b mod 6 (Williams) |
+  | `block`, `position` | block index (warm-up blocks included) and position of the call within its block. Launch L's block b uses order sequence (b + L) mod 2 (two versions, ABBA) or (b + L) mod 6 (three versions, the carry-over-balanced Williams arrangement of ADR-0003 section 5) |
   | `seconds` | `std::chrono::steady_clock` around one kernel call |
   | `minflt` | `getrusage` minor-fault delta over that call |
-  | `peak_temp_bytes`, `expected_peak_temp_bytes` | measured peak and the PLAN.md section 3 formula for the version's memory plan |
-  | `live_temp_bytes_after` | temporary bytes still allocated when the call returned (must be 0) |
-  | `temp_allocations`, `expected_temp_allocations` | temporary allocations during the call and the ADR-0003 count |
+  | `peak_temp_bytes`, `expected_peak_temp_bytes` | measured peak and the PLAN.md section 3 formula for the version's memory plan (`na` measured in `uncounted` builds) |
+  | `live_temp_bytes_after` | temporary bytes still allocated when the call returned (must be 0; `na` in `uncounted` builds) |
+  | `temp_allocations`, `expected_temp_allocations` | temporary allocations during the call and the ADR-0003 count (`na` measured in `uncounted` builds) |
   | `valid`, `invalid_reason` | `1` and empty if every check passed; otherwise `0` and one or more of `peak_mismatch`, `temp_leak`, `alloc_count_mismatch`, `output_mismatch`, joined by `;` |
 
-  Radius is −1 for K2. Before the first timed call, one **untimed** call of every version checks that all outputs agree. If they do not, the run stops with exit 3 and writes no rows. After the last call the outputs are compared again; a disagreement marks every row of the run `output_mismatch`. Rows are buffered and written after the last call, so no file I/O happens between timed calls.
+  Radius is −1 for K2. Before the first timed call, one **untimed** call of every version must pass its own validity checks (peak, live bytes, allocation count; PR #4 review item 1), and all outputs must agree. If not, the run stops with exit 3 and writes no rows. After the last call the outputs are compared again; a disagreement marks every row of the run `output_mismatch`. Rows are buffered and written after the last call, so no file I/O happens between timed calls.
 
-  Any `valid=0` row makes the exit status 3 and makes the **whole run invalid**: analysis must exclude it (PLAN.md section 7; `../results/README.md`). Rows are appended, so the three launches go into one file (`--launch 0`, `1`, `2`); appending to a file with another header is refused. Pin with `taskset -c 1`. Committed evidence goes in `experiments/V-001/results/<date>-<label>/`. The bootstrap statistics of ADR-0003 section 6 are not implemented yet (next slice of V-004).
+  Any `valid=0` row makes the exit status 3 and makes the **whole run invalid**: analysis must exclude it (PLAN.md section 7; `../results/README.md`). Rows are appended, so the three launches go into one file (`--launch 0`, `1`, `2`); appending to a file with another header is refused. Pin with `taskset -c 1`. Committed evidence goes in `experiments/V-001/results/<date>-<label>/`. Analysis: `python experiments/V-001/analysis/analyze.py raw.csv --out report.json`. It refuses (exit 2) data with integrity or schedule errors.
 
 ## Analytic memory comparison (predictions; the harness measures and checks them every call)
 
@@ -151,4 +163,6 @@ Allocations per call: K1 1 in every version; K2 3 in A and A+, 1 in B. Bytes zer
 - **Sanitizers.** `--sanitize` works with g++ 13.3.0: all checks passed with no reports, including level 3 at M (2026-12-04). With Ubuntu clang 18.1.3 it fails to link because `libclang_rt.asan_cxx` is not installed. `time` refuses sanitizer builds.
 - **clang `-march=native` warning [L].** On the 2026-12-04 host, clang++ 18.1.3 with `-march=native` prints "invalid feature combination: +avx10.1-256; will be promoted to avx10.1-512". It comes from clang's host-CPU detection. The native builds passed every check; they are reported only.
 - **Code alignment.** Three translation units can differ in code placement, which can move timings by itself. ADR-0003 lists this as a threat; `ρ(A+/A)` gives a rough bound, because A and A+ have near-identical code.
-- **Not covered yet.** The bootstrap statistics script (ADR-0003 section 6), the optional "uncounted" instrumentation-cost variant and A++ (ADR-0003 open questions), Rust (V-005).
+- **Uncounted variant (PR #4 review item 8).** `--uncounted` compiles the counters out (`-DV001_UNCOUNTED=1`, which changes the kernels' allocator code, so this is a different build). It exists only to bound instrumentation cost; it is supplementary and never in the gate. Rows write `na` for the measured accounting columns.
+- **Timing binary allocation (PR #4 review item 4).** `v001_harness` uses the library's own `operator new` (tests check that it defines none). In PR #4 revision 1, the replacement was linked into the timing binary as well; that is no longer the case.
+- **Not covered yet.** A++ (deferred by the owner as a supplementary experiment), a CI step for Valgrind (awaiting owner approval), Rust (V-005).

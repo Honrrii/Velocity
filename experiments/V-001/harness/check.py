@@ -9,6 +9,11 @@ temporary bytes (reference.py) and the allocation count. Level 3 (A == A+ ==
 B) uses the harness's in-process `compare` command. Level 6 is covered by
 tests/test_v001_reference.py; level 7 (flag audit) is BUILD_INFO.txt.
 
+Poisoning needs the correctness binary v001_check; with the timing binary
+v001_harness the same checks run without it (both must pass before timing).
+For an uncounted build (accounting=off) the memory formulas cannot be checked
+and only outputs are compared. The binary's capabilities are read from `info`.
+
 Usage:
     python experiments/V-001/harness/check.py --binary BUILD/clang++/v001_harness \
         [--levels 1,2,3,4,5,large] [--shapes S,N] [--versions A,A+,B]
@@ -186,6 +191,14 @@ class Report:
 
 VERSIONS = ('A', 'A+', 'B')
 
+# Capabilities of the binary under test, read from `info` in main().
+CAPS = {'poison': True, 'accounting': True}
+
+
+def read_caps(binary):
+    info = parse_status(run_harness(binary, 'info'))
+    return {'poison': info.get('poison_supported') == '1', 'accounting': info.get('accounting', 'on') == 'on'}
+
 
 def expected_peak(kernel, version, h, w, radius):
     """Independent analytic peak (reference.py formulas); A+ has A's memory plan (ADR-0003)."""
@@ -203,18 +216,21 @@ def _status_ok(stdout, rep, label):
     st = parse_status(stdout)
     kernel, version = st.get('kernel'), st.get('version')
     h, w, radius = int(st.get('H', 0)), int(st.get('W', 0)), int(st.get('radius', -1))
-    ok = (st.get('status') == 'ok' and st.get('leaked_temp_bytes') == '0' and kernel in ('k1', 'k2')
-          and version in VERSIONS
-          and int(st.get('peak_temp_bytes', -1)) == expected_peak(kernel, version, h, w, radius)
-          and int(st.get('expected_peak_temp_bytes', -1)) == expected_peak(kernel, version, h, w, radius)
-          and int(st.get('temp_allocations', -1)) == expected_allocations(kernel, version)
-          and st.get('poison') == '1')
-    rep.check(ok, f'{label}: peak bytes, allocations and leak match the independent formulas')
+    ok = (st.get('status') == 'ok' and kernel in ('k1', 'k2') and version in VERSIONS
+          and st.get('poison') == ('1' if CAPS['poison'] else '0')
+          and int(st.get('expected_peak_temp_bytes', -1)) == expected_peak(kernel, version, h, w, radius))
+    if CAPS['accounting']:
+        ok = ok and (st.get('accounting') == 'on' and st.get('leaked_temp_bytes') == '0'
+                     and int(st.get('peak_temp_bytes', -1)) == expected_peak(kernel, version, h, w, radius)
+                     and int(st.get('temp_allocations', -1)) == expected_allocations(kernel, version))
+        rep.check(ok, f'{label}: peak bytes, allocations and leak match the independent formulas')
+    else:
+        rep.check(ok and st.get('accounting') == 'off', f'{label}: status ok (uncounted build: no accounting)')
     return st
 
 
 def run_version(binary, version, *args):
-    return run_harness(binary, 'run', *args, '--version', version, '--poison')
+    return run_harness(binary, 'run', *args, '--version', version, *(['--poison'] if CAPS['poison'] else []))
 
 
 # --------------------------------------------------------------------------- levels
@@ -253,7 +269,8 @@ def level2(binary, rep, tmp, versions):
 
 
 def _compare(binary, rep, label, versions, *args):
-    out = run_harness(binary, 'compare', *args, '--versions', ','.join(versions), '--poison')
+    out = run_harness(binary, 'compare', *args, '--versions', ','.join(versions),
+                      *(['--poison'] if CAPS['poison'] else []))
     lines = out.strip().splitlines()
     for line in lines:
         if line.startswith('call '):
@@ -379,6 +396,9 @@ def main(argv=None):
     if not set(levels) <= LEVELS or not set(shapes) <= set(SHAPES) or not set(versions) <= set(VERSIONS):
         ap.error('unknown level, shape or version')
     rep = Report()
+    CAPS.update(read_caps(args.binary))
+    print(f'{args.binary}: poison={"on" if CAPS["poison"] else "off"}, '
+          f'accounting={"on" if CAPS["accounting"] else "off"}', flush=True)
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         for lv in levels:

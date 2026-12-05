@@ -64,3 +64,16 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
 - Raw results: none. `time` ran only in unit tests and format smoke runs; no timing value was kept or reported. **Formal benchmarking is on hold until the owner accepts ADR-0003.**
 - Limitations: the poison method detects only uninitialized reads that reach a checked output. The clang sanitizer build cannot link here. Code-alignment effects between translation units are not controlled.
 
+## 2026-12-04 — V-004 revision 2 after the owner's PR #4 review (correctness, memcheck, synthetic analysis; **not a benchmark**)
+
+- Same host and toolchain as above; Valgrind 3.22.0 (system package, already installed).
+- Builds: primary clang++ `f3a2eb8b19b72cf6`, g++ `ebef36d6e79cfbf0`; native clang++ `70650291e4af3333`, g++ `1276f4f540d12a5a`; uncounted clang++ `879200d6db9025be`, g++ `eeebf85ecdfdcda7`; sanitize g++ `3b105f8104e2f1d5`. Each directory has `v001_harness` (ordinary allocation) and `v001_check` (poisoning).
+- Commands and output:
+  - `check.py --shapes S,M,L,N`: 2,163 passed, 0 failed, on each of `v001_check` and `v001_harness` for both primary compilers.
+  - Default `check.py`: 2,099 each on the native, uncounted and sanitizer builds; level 3 at M on the sanitizer build: 852.
+  - `memcheck.sh <primary>/v001_harness`: 68 runs, no errors, for both compilers. On a mutant whose A+ skips the first `s1` row and whose B skips a ring prologue row, memcheck reported "Use of uninitialised value" (exit 99) without poisoning.
+  - `objdump`: 0 FMA and 0 integer divisions in every kernel object. The A, A+ and B kernel objects are identical to revision 1 (and A to `main`).
+  - Mutation sweep: 15 mutants caught.
+  - Analysis script: 26 synthetic-data tests. The pre-registered 10,000-resample analysis of a synthetic dataset took 4.5 s.
+- Raw results: none. `time` ran only in tests and smoke runs (small shapes, discarded). **Formal benchmarking is on hold until the owner accepts ADR-0003.**
+

@@ -50,6 +50,16 @@ inline std::uint32_t bits_of(float v) {
 }
 
 // ---------------------------------------------------------------- temporary-byte accounting
+//
+// V001_UNCOUNTED (build.sh --uncounted; ADR-0003 section 3.2) compiles the
+// counter updates out of the allocators, to bound the cost of the
+// instrumentation. Such builds cannot validate peaks or allocation counts;
+// they are supplementary evidence only and never enter the RQ1 gate. All
+// other builds leave the macro undefined, so their code is unaffected.
+#ifndef V001_UNCOUNTED
+#define V001_UNCOUNTED 0
+#endif
+inline constexpr bool kAccounting = !V001_UNCOUNTED;
 
 // Counters for live temporary bytes. Single-threaded by design (PLAN.md
 // section 0, rule 1). Input and output buffers are NOT counted: the harness
@@ -79,14 +89,18 @@ struct CountingAllocator {
 
     T* allocate(std::size_t n) {
         T* p = std::allocator<T>{}.allocate(n);
+#if !V001_UNCOUNTED
         TempStats& s = temp_stats();
         s.current += n * sizeof(T);
         if (s.current > s.peak) s.peak = s.current;
         ++s.allocations;
+#endif
         return p;
     }
     void deallocate(T* p, std::size_t n) noexcept {
+#if !V001_UNCOUNTED
         temp_stats().current -= n * sizeof(T);
+#endif
         std::allocator<T>{}.deallocate(p, n);
     }
     template <class U>

@@ -179,7 +179,7 @@ class HarnessTests(unittest.TestCase):
                 self.assertIn('variant: primary', info)
                 self.assertIn(f"build_id: {info_of(binary(cxx))['build_id']}", info)
                 cmds = [line.strip() for line in info.splitlines() if line.startswith('  ')]
-                self.assertEqual(len(cmds), 6)  # kernels A, A+, B, driver, build_info, link
+                self.assertEqual(len(cmds), 9)  # 7 compiles (kernels A, A+, B, driver, build_info, 2 poison units), 2 links
                 flags = {c.split(' -c ')[0] if ' -c ' in c else None for c in cmds} - {None}
                 self.assertEqual(len(flags), 1, 'kernel and driver compiled with different flags')
                 for c in cmds:
@@ -285,11 +285,16 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_invalid_calls_are_marked_and_fail_the_run(self):
         # Item 2: a peak mismatch (K1) and a live temporary after the call (K2)
         # are each detected per call, recorded with valid=0, and make the exit status 3.
+        # Since PR #4 review item 1, a failure in the untimed pre-check aborts the run
+        # without rows (tests/test_v004_aplus_b.py), so these mutations start failing
+        # only from the second call on: the pre-check passes and every timed row is checked.
         mutations = [
             ('kernels_a.cpp', '    TempVec<float> hs(h * w_out);\n',
-             '    TempVec<float> hs(h * w_out);\n    { TempVec<float> extra(1); }  // test mutation: +4 bytes peak\n'),
+             '    TempVec<float> hs(h * w_out);\n    static int calls1 = 0;\n'
+             '    if (++calls1 > 1) { TempVec<float> extra(1); }  // test mutation: +4 bytes peak\n'),
             ('kernels_a.cpp', '    release(s3);\n',
-             '    release(s3);\n    (void)CountingAllocator<float>{}.allocate(4);  // test mutation: 16-byte leak\n'),
+             '    release(s3);\n    static int calls2 = 0;\n'
+             '    if (++calls2 > 1) (void)CountingAllocator<float>{}.allocate(4);  // test mutation: 16-byte leak\n'),
         ]
         cxx = COMPILERS[0]
         with tempfile.TemporaryDirectory() as d:
@@ -309,7 +314,7 @@ class ReviewRegressionTests(unittest.TestCase):
                         self.assertEqual((r['valid'], r['invalid_reason']), ('0', reason))
                         self.assertEqual(r['live_temp_bytes_after'], live)
                     st = check.parse_status(run_bin(exe, 'run', kernel, '--shape', '24x20').stdout)
-                    self.assertEqual(st['status'], reason)
+                    self.assertEqual(st['status'], 'ok')  # a single call is the first call: no failure yet
 
     def test_time_rejects_nonstandard_inputs(self):
         # Item 5: timing inputs are always the reproducible PLAN.md section 2 image.

@@ -160,9 +160,9 @@ This addendum does not change sections 1–8; it records what ADR-0003 proposes 
 
 - **A+** is version A with temporaries default-initialized instead of zero-filled. Same stages, loops, helpers and allocation points; same operation order and therefore bit-identical outputs. It isolates the cost of zero-filling.
 - **B** is implemented as section 1 specifies: K1 keeps a ring of k rows of horizontal sums; K2 keeps 3 rows of `s1` and fuses blur, affine map and lane sums per output row. B uses the same default-initializing allocator as A+.
-- Level 3 of section 5 becomes **A ≡ A+ ≡ B**, checked element by element in-process (`v001_harness compare`) and inside every timing run. Correctness runs also use poisoned allocations to expose uninitialized reads.
-- For three versions, the call order is a Williams design (6 block orders), with **24** timed calls per version instead of 21, so that whole cycles are balanced.
-- Proposed scoring: the historical rule (section 7; ADR-0002) is kept, and in addition B must meet the same runtime criterion against A+ on the same kernel. Thresholds, gate shapes, compilers and statistics are unchanged and are fixed before any measurement.
+- Level 3 of section 5 becomes **A ≡ A+ ≡ B**, checked element by element in-process (`v001_harness compare`) and inside every timing run. Correctness runs also use poisoned allocations (correctness-only binary `v001_check`) and Valgrind memcheck to expose uninitialized reads.
+- For three versions, the call order is a Williams design (6 block orders), arranged so carry-over is balanced across block boundaries too and rotated by launch, with **24** timed calls per version instead of 21, so that whole cycles are balanced.
+- Proposed scoring: the historical rule (section 7; ADR-0002, its own bootstrap and 95 % interval) is kept and required. In addition, B must meet the same runtime criterion against A and A+ on the same kernel, using a paired, launch-stratified circular block bootstrap with a Bonferroni adjustment over the two kernels (97.5 % interval). The thresholds, gate shapes and compilers are unchanged. All of this is fixed before any measurement, in `experiments/V-001/analysis/analyze.py`.
 - **No timing measurements have been taken**, and none may be taken for RQ1 before the owner accepts ADR-0003.
 
 ## 9. What this plan does not do

@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Build the V-001 harness with the PLAN.md section 6 flags (task V-003).
 #
-# Usage: build.sh [--native | --sanitize]
-#   (default)   variant "primary":  -std=c++20 -O3 -ffp-contract=off -fno-fast-math
-#   --native    variant "native":   the same plus -march=native (secondary; reported only)
-#   --sanitize  variant "sanitize": ASan + UBSan; correctness only, `time` refuses it
+# Usage: build.sh [--native | --sanitize | --uncounted]
+#   (default)    variant "primary":   -std=c++20 -O3 -ffp-contract=off -fno-fast-math
+#   --native     variant "native":    the same plus -march=native (secondary; reported only)
+#   --sanitize   variant "sanitize":  ASan + UBSan; correctness only, `time` refuses it
+#   --uncounted  variant "uncounted": the primary flags plus -DV001_UNCOUNTED=1, which
+#                compiles the temporary-byte counters out (ADR-0003 section 3.2);
+#                supplementary evidence only, never part of the RQ1 gate
+#
+# Each build directory gets two binaries linked from the same object files:
+#   v001_harness  ordinary allocation functions; the only binary that may time
+#   v001_check    adds poison_alloc.o (replaced operator new for --poison);
+#                 correctness only, its `time` refuses (owner review of PR #4, item 4)
 #
 # Environment: COMPILERS (default "clang++ g++", a space-separated list of
 # compiler commands), BUILD_DIR (default <this directory>/build). Paths may
@@ -38,11 +46,12 @@ case "${1:-}" in
   --native) variant="native"; suffix="-native"; extra=(-march=native) ;;
   --sanitize) variant="sanitize"; suffix="-sanitize"
               extra=(-g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all) ;;
-  *) echo "usage: build.sh [--native | --sanitize]" >&2; exit 2 ;;
+  --uncounted) variant="uncounted"; suffix="-uncounted"; extra=(-DV001_UNCOUNTED=1) ;;
+  *) echo "usage: build.sh [--native | --sanitize | --uncounted]" >&2; exit 2 ;;
 esac
-[ "$#" -le 1 ] || { echo "usage: build.sh [--native | --sanitize]" >&2; exit 2; }
+[ "$#" -le 1 ] || { echo "usage: build.sh [--native | --sanitize | --uncounted]" >&2; exit 2; }
 
-sources=(v001.hpp kernels_a.cpp kernels_aplus.cpp kernels_b.cpp harness.cpp)
+sources=(v001.hpp kernels_a.cpp kernels_aplus.cpp kernels_b.cpp harness.cpp poison_none.cpp poison_alloc.cpp)
 
 # Print a command with shell quoting, so BUILD_INFO.txt can be pasted back.
 quote_cmd() { local out="" a; for a in "$@"; do out+="$(printf '%q' "$a") "; done; printf '%s\n' "${out% }"; }
@@ -86,8 +95,11 @@ EOF
   cmd_kernels_b=("$cxx" "${flags[@]}" -c "$here/kernels_b.cpp" -o "$dir/kernels_b.o")
   cmd_harness=("$cxx" "${flags[@]}" -c "$here/harness.cpp" -o "$dir/harness.o")
   cmd_info=("$cxx" "${flags[@]}" -c "$dir/build_info.cpp" -o "$dir/build_info.o")
-  cmd_link=("$cxx" "${flags[@]}" "$dir/kernels_a.o" "$dir/kernels_aplus.o" "$dir/kernels_b.o" "$dir/harness.o"
-            "$dir/build_info.o" -o "$dir/v001_harness")
+  cmd_pnone=("$cxx" "${flags[@]}" -c "$here/poison_none.cpp" -o "$dir/poison_none.o")
+  cmd_palloc=("$cxx" "${flags[@]}" -c "$here/poison_alloc.cpp" -o "$dir/poison_alloc.o")
+  common_objs=("$dir/kernels_a.o" "$dir/kernels_aplus.o" "$dir/kernels_b.o" "$dir/harness.o" "$dir/build_info.o")
+  cmd_link=("$cxx" "${flags[@]}" "${common_objs[@]}" "$dir/poison_none.o" -o "$dir/v001_harness")
+  cmd_link_check=("$cxx" "${flags[@]}" "${common_objs[@]}" "$dir/poison_alloc.o" -o "$dir/v001_check")
 
   {
     echo "schema: v001-build-2"
@@ -99,7 +111,7 @@ EOF
     echo "git_commit: $(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)$(git -C "$here" diff --quiet HEAD -- . 2>/dev/null || echo ' (with uncommitted changes in harness/)')"
     echo "build_id_input: build_id_input.txt"
     echo "commands:"
-    for c in cmd_kernels_a cmd_kernels_aplus cmd_kernels_b cmd_harness cmd_info cmd_link; do
+    for c in cmd_kernels_a cmd_kernels_aplus cmd_kernels_b cmd_harness cmd_info cmd_pnone cmd_palloc cmd_link cmd_link_check; do
       declare -n ref="$c"
       printf '  %s\n' "$(quote_cmd "${ref[@]}")"
       unset -n ref
@@ -111,8 +123,11 @@ EOF
   "${cmd_kernels_b[@]}"
   "${cmd_harness[@]}"
   "${cmd_info[@]}"
+  "${cmd_pnone[@]}"
+  "${cmd_palloc[@]}"
   "${cmd_link[@]}"
-  echo "built: $dir/v001_harness (variant $variant, build_id $build_id)"
+  "${cmd_link_check[@]}"
+  echo "built: $dir/v001_harness and v001_check (variant $variant, build_id $build_id)"
   built=$((built + 1))
 done
 

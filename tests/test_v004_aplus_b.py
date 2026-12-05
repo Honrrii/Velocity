@@ -32,7 +32,8 @@ _spec.loader.exec_module(check)
 ref = check.ref
 
 COMPILERS = [c for c in ('clang++', 'g++') if shutil.which(c)]
-WILLIAMS = [('A', 'A+', 'B'), ('A+', 'B', 'A'), ('B', 'A', 'A+'), ('B', 'A+', 'A'), ('A', 'B', 'A+'), ('A+', 'A', 'B')]
+# Block orders in schedule order (revised after the PR #4 review, item 7: balanced across block boundaries too).
+WILLIAMS = [('A', 'A+', 'B'), ('A+', 'B', 'A'), ('B', 'A', 'A+'), ('B', 'A+', 'A'), ('A+', 'A', 'B'), ('A', 'B', 'A+')]
 _build_dir = None
 
 
@@ -51,7 +52,13 @@ def tearDownModule():
 
 
 def binary(cxx):
+    """The timing binary (ordinary allocation functions)."""
     return Path(_build_dir.name) / cxx / 'v001_harness'
+
+
+def check_binary(cxx):
+    """The correctness-only binary (poisoned allocation available)."""
+    return Path(_build_dir.name) / cxx / 'v001_check'
 
 
 def run_bin(path, *args):
@@ -67,7 +74,7 @@ def check_main(*args):
     return code, out.getvalue()
 
 
-def build_mutant(workdir, cxx, mutations):
+def build_mutant(workdir, cxx, mutations, *build_args, exe='v001_check'):
     """Build a copy of the harness with (file, old, new) replacements; each old must occur once."""
     src = Path(workdir) / 'harness'
     shutil.copytree(HARNESS, src, ignore=shutil.ignore_patterns('build', '__pycache__'))
@@ -77,10 +84,12 @@ def build_mutant(workdir, cxx, mutations):
         assert text.count(old) == 1, (fname, old)
         path.write_text(text.replace(old, new))
     env = dict(os.environ, BUILD_DIR=str(Path(workdir) / 'build'), COMPILERS=cxx)
-    proc = subprocess.run([str(src / 'build.sh')], env=env, capture_output=True, text=True)
+    proc = subprocess.run([str(src / 'build.sh'), *build_args], env=env, capture_output=True, text=True)
     if proc.returncode != 0:
         raise AssertionError(proc.stderr)
-    return Path(workdir) / 'build' / cxx / 'v001_harness'
+    suffix = {'': '', '--native': '-native', '--sanitize': '-sanitize', '--uncounted': '-uncounted'}[
+        build_args[0] if build_args else '']
+    return Path(workdir) / 'build' / (cxx + suffix) / exe
 
 
 def strip_comments(text):
@@ -156,8 +165,9 @@ class CorrectnessTests(unittest.TestCase):
     def test_all_versions_match_reference_levels_1_2_3_5_and_large_window(self):
         for cxx in COMPILERS:
             with self.subTest(compiler=cxx):
-                code, out = check_main('--binary', str(binary(cxx)), '--levels', '1,2,3,5,large', '--shapes', 'S')
-                self.assertEqual(code, 0, out)
+                for exe in (check_binary(cxx), binary(cxx)):  # with and without poisoning
+                    code, out = check_main('--binary', str(exe), '--levels', '1,2,3,5,large', '--shapes', 'S')
+                    self.assertEqual(code, 0, out)
 
     def test_levels_3_and_4_at_shape_n(self):
         # N = 1999 x 3001: odd, non-square; many ring wrap-arounds; vector remainders.
@@ -175,7 +185,7 @@ class CorrectnessTests(unittest.TestCase):
                     with self.subTest(compiler=cxx, kernel=kernel, shape=(h, w), radius=r, version=v):
                         args = ['run', kernel, '--shape', f'{h}x{w}', '--version', v, '--poison']
                         args += ['--radius', r] if r is not None else []
-                        proc = run_bin(binary(cxx), *args)
+                        proc = run_bin(check_binary(cxx), *args)
                         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                         st = check.parse_status(proc.stdout)
                         self.assertEqual(int(st['peak_temp_bytes']),
@@ -301,7 +311,7 @@ class MutationTests(unittest.TestCase):
              '    static int calls = 0;\n    if (++calls > 2) total += 1.0f;\n    return total;'),
         ]
         with tempfile.TemporaryDirectory() as d:
-            exe = build_mutant(d, COMPILERS[0], mutations)
+            exe = build_mutant(d, COMPILERS[0], mutations, exe='v001_harness')
             path = Path(d) / 'k1.csv'
             proc = run_bin(exe, 'time', 'k1', '--shape', '16x16', '--versions', 'A,A+,B', '--csv', path,
                            '--warmup', 0, '--calls', 6)
@@ -317,6 +327,126 @@ class MutationTests(unittest.TestCase):
             for r in rows:
                 self.assertEqual(r['valid'], '0')
                 self.assertIn('output_mismatch', r['invalid_reason'])
+
+
+@unittest.skipUnless(COMPILERS, 'no C++ compiler (clang++ or g++) installed; harness not built')
+class Pr4ReviewTests(unittest.TestCase):
+    """Regression tests for the owner's review of PR #4 (items 1, 4, 5, 7, 8)."""
+
+    def test_precheck_failure_writes_no_rows(self):
+        # Item 1: an accounting failure in the untimed pre-check aborts the run.
+        mutations = [('kernels_b.cpp', '    TempVecNoInit<float> ring(ku * w_out);\n',
+                      '    TempVecNoInit<float> ring(ku * w_out);\n    { TempVecNoInit<float> extra(1); }\n')]
+        with tempfile.TemporaryDirectory() as d:
+            exe = build_mutant(d, COMPILERS[0], mutations, exe='v001_harness')
+            path = Path(d) / 'raw.csv'
+            proc = run_bin(exe, 'time', 'k1', '--shape', '16x16', '--versions', 'A,A+,B', '--csv', path,
+                           '--warmup', 0, '--calls', 6)
+            self.assertEqual(proc.returncode, 3)
+            self.assertIn('pre-check call of B failed (peak_mismatch;alloc_count_mismatch); no rows written', proc.stderr)
+            self.assertFalse(path.exists())
+
+    def test_poisoning_is_confined_to_the_correctness_binary(self):
+        # Item 4: v001_harness keeps the library's allocation functions and cannot poison;
+        # v001_check can poison and cannot time.
+        for cxx in COMPILERS:
+            with self.subTest(compiler=cxx):
+                self.assertEqual(check.parse_status(run_bin(binary(cxx), 'info').stdout)['poison_supported'], '0')
+                self.assertEqual(check.parse_status(run_bin(check_binary(cxx), 'info').stdout)['poison_supported'], '1')
+                self.assertEqual(run_bin(binary(cxx), 'run', 'k1', '--shape', '9x9', '--poison').returncode, 2)
+                with tempfile.TemporaryDirectory() as d:
+                    path = Path(d) / 'raw.csv'
+                    proc = run_bin(check_binary(cxx), 'time', 'k1', '--shape', '9x9', '--csv', path)
+                    self.assertEqual(proc.returncode, 2)
+                    self.assertIn('correctness binary', proc.stderr)
+                    self.assertFalse(path.exists())
+                if shutil.which('nm'):
+                    defined = subprocess.run(['nm', '-C', '--defined-only', str(binary(cxx))], capture_output=True,
+                                             text=True).stdout
+                    self.assertNotIn('operator new', defined)
+                    defined = subprocess.run(['nm', '-C', '--defined-only', str(check_binary(cxx))],
+                                             capture_output=True, text=True).stdout
+                    self.assertIn('operator new(unsigned long)', defined)
+                info = (Path(_build_dir.name) / cxx / 'BUILD_INFO.txt').read_text()
+                links = [line for line in info.splitlines() if ' -o ' in line and '.o ' in line and ' -c ' not in line]
+                self.assertEqual(len(links), 2)
+                self.assertTrue(any('poison_none.o' in line and 'v001_harness' in line for line in links))
+                self.assertTrue(any('poison_alloc.o' in line and 'v001_check' in line for line in links))
+
+    def test_schedule_is_balanced_across_blocks_and_rotated_by_launch(self):
+        # Item 7, from the harness's own CSV: within the timed stream of each launch
+        # (taken cyclically), every ordered pair of different versions is adjacent
+        # equally often, a version never follows itself, and launches start differently.
+        cxx = COMPILERS[0]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'raw.csv'
+            for launch in (0, 1, 2):
+                proc = run_bin(binary(cxx), 'time', 'k1', '--shape', '12x14', '--versions', 'A,A+,B', '--csv', path,
+                               '--launch', launch)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = list(csv.DictReader(path.read_text().splitlines()))
+        firsts = []
+        for launch in '012':
+            mine = sorted((r for r in rows if r['launch'] == launch), key=lambda r: (int(r['block']), int(r['position'])))
+            firsts.append(mine[0]['version'])
+            timed = [r['version'] for r in mine if r['phase'] == 'timed']
+            self.assertEqual(len(timed), 72)
+            pairs = {}
+            for a, b in zip(timed, timed[1:] + timed[:1]):
+                pairs[(a, b)] = pairs.get((a, b), 0) + 1
+            self.assertEqual(pairs, {pair: 12 for pair in itertools.permutations(check.VERSIONS, 2)})
+        self.assertEqual(sorted(firsts), sorted(check.VERSIONS))
+
+    def test_harness_output_passes_the_analysis_schedule_validator(self):
+        spec = importlib.util.spec_from_file_location('v001_an', ROOT / 'experiments' / 'V-001' / 'analysis' / 'analyze.py')
+        an = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(an)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'raw.csv'
+            for kernel in (['k1', '--radius', 2], ['k2']):
+                for launch in (0, 1, 2):
+                    proc = run_bin(binary(COMPILERS[0]), 'time', *kernel, '--shape', '14x15', '--versions', 'A,A+,B',
+                                   '--csv', path, '--launch', launch)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(len(an.validate(an.load_rows([str(path)]))), 2 * 3 * 27 * 3)
+
+    def test_uncounted_variant_is_supplementary_only(self):
+        # Item 8: counters compiled out; outputs still checked; rows marked "uncounted" with "na" accounting.
+        cxx = COMPILERS[0]
+        with tempfile.TemporaryDirectory() as d:
+            exe = build_mutant(d, cxx, [], '--uncounted', exe='v001_harness')
+            info = check.parse_status(run_bin(exe, 'info').stdout)
+            self.assertEqual((info['build_variant'], info['accounting']), ('uncounted', 'off'))
+            self.assertNotEqual(info['build_id'], check.parse_status(run_bin(binary(cxx), 'info').stdout)['build_id'])
+            code, out = check_main('--binary', str(exe), '--levels', '2,3', '--versions', 'A,A+,B')
+            self.assertEqual(code, 0, out)
+            path = Path(d) / 'raw.csv'
+            proc = run_bin(exe, 'time', 'k2', '--shape', '20x24', '--versions', 'A,A+,B', '--csv', path,
+                           '--warmup', 0, '--calls', 6)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = list(csv.DictReader(path.read_text().splitlines()))
+            self.assertEqual(len(rows), 18)
+            for r in rows:
+                self.assertEqual(r['build_variant'], 'uncounted')
+                self.assertEqual((r['peak_temp_bytes'], r['live_temp_bytes_after'], r['temp_allocations']),
+                                 ('na', 'na', 'na'))
+                self.assertEqual(r['valid'], '1')
+            build_sh = (HARNESS / 'build.sh').read_text()
+            self.assertIn('extra=(-DV001_UNCOUNTED=1)', build_sh)
+
+    @unittest.skipUnless(shutil.which('valgrind'), 'valgrind not installed (proposed as a correctness-only CI tool)')
+    def test_valgrind_memcheck_clean_and_detects_uninitialized_reads(self):
+        # Item 5: independent of NaN poisoning; runs on the ordinary timing binary.
+        cxx = COMPILERS[0]
+        proc = subprocess.run([str(HARNESS / 'memcheck.sh'), str(binary(cxx)), '--quick'], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        mutations = [('kernels_aplus.cpp', 'for (std::size_t y = 0; y < h; ++y) k2_blur_x_row(',
+                      'for (std::size_t y = 1; y < h; ++y) k2_blur_x_row(')]
+        with tempfile.TemporaryDirectory() as d:
+            exe = build_mutant(d, cxx, mutations, exe='v001_harness')
+            proc = subprocess.run([str(HARNESS / 'memcheck.sh'), str(exe), '--quick'], capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('uninitialised', proc.stderr)
 
 
 if __name__ == '__main__':

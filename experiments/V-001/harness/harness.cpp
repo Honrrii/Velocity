@@ -9,7 +9,11 @@
 //   v001_harness time     k1|k2 --shape HxW [--seed S] [--radius R] --csv FILE
 //                         [--launch L] [--warmup N] [--calls N] [--versions A,A+,B]
 //   v001_harness info     build variant and identity (from build.sh)
-//   v001_harness selftest helper, ring-schedule and checked-arithmetic self-checks
+//   v001_harness selftest helper, ring-schedule, schedule and checked-arithmetic self-checks
+//
+// build.sh links two binaries from the same objects: v001_harness (ordinary
+// allocation; the only binary that may time) and v001_check (adds
+// poison_alloc.cpp for --poison; correctness only, refuses `time`).
 //
 // Versions (ADR-0003, Proposed): A = idiomatic staged, A+ = staged without
 // zero-fill, B = rolling buffers. Exit codes: 0 ok, 1 selftest failure, 2 usage
@@ -58,28 +62,13 @@ extern const char* const kBuildId;       // 16 hex digits; see build.sh
 
 // ---------------------------------------------------------------- poisoned allocation (ADR-0003 section 3.3)
 //
-// The global allocation functions are replaced here, in the driver, so that
-// the kernel translation units (and version A's object code) are unchanged.
-// While g_poison_fresh is set, which happens only around a kernel call in
-// `run --poison` / `compare --poison`, every fresh allocation is filled with
-// 0xFF bytes, a NaN pattern in binary32. A kernel that read a temporary
-// element before writing it would carry NaN into a checked output. With the
-// flag clear the functions are plain malloc/free, for every version alike;
-// `time` refuses --poison.
-namespace {
-bool g_poison_fresh = false;
-}
-
-// noinline: otherwise g++ 13 inlines the pair into callers and reports a
-// false -Wmismatched-new-delete (malloc'ed in operator new, freed in delete).
-[[gnu::noinline]] void* operator new(std::size_t n) {
-    void* p = std::malloc(n == 0 ? 1 : n);
-    if (!p) throw std::bad_alloc();
-    if (g_poison_fresh) std::memset(p, 0xFF, n);
-    return p;
-}
-[[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+// Implemented in poison_alloc.cpp (linked into v001_check only) or
+// poison_none.cpp (v001_harness). The timing binary therefore uses the C++
+// library's ordinary allocation functions (owner review of PR #4, item 4).
+namespace v001 {
+bool poison_supported();
+void set_poison(bool on);
+}  // namespace v001
 
 namespace {
 
@@ -87,7 +76,7 @@ using v001::bits_of;
 
 constexpr const char* kDumpSchema = "v001-dump-1";
 constexpr const char* kSampleSchema = "v001-samples-1";
-constexpr const char* kRawSchema = "v001-raw-3";
+constexpr const char* kRawSchema = "v001-raw-3";  // unchanged columns; uncounted rows write "na" (README)
 // One literal on purpose: the tests check that README.md shows this exact header.
 // clang-format off
 constexpr const char* kRawHeader = "schema,kernel,version,H,W,radius,seed,input,compiler,build_variant,build_id,launch,phase,call,block,position,seconds,minflt,peak_temp_bytes,expected_peak_temp_bytes,live_temp_bytes_after,temp_allocations,expected_temp_allocations,valid,invalid_reason";
@@ -252,7 +241,11 @@ Options parse(int argc, char** argv, int first) {
         else if (a == "--version" || a == "--versions") {
             o.versions = parse_versions(val());
             o.versions_given = true;
-        } else if (a == "--poison") o.poison = true;
+        } else if (a == "--poison") {
+            if (!v001::poison_supported())
+                usage("--poison is only available in the correctness binary v001_check (ADR-0003 section 3.3)");
+            o.poison = true;
+        }
         else if (a == "--launch") o.launch = parse_u64(val(), "launch");
         else if (a == "--warmup") o.warmup = parse_u64(val(), "warmup");
         else if (a == "--calls") {
@@ -332,6 +325,7 @@ void add_reason(CallCheck& c, const char* r) {
 CallCheck check_call(const Geometry& g) {
     const v001::TempStats s = v001::temp_stats();
     CallCheck c{s.peak, s.current, s.allocations, true, ""};
+    if (!v001::kAccounting) return c;  // uncounted build: nothing to check (supplementary evidence only)
     if (s.peak != g.expected_peak) add_reason(c, "peak_mismatch");
     if (s.current != 0) add_reason(c, "temp_leak");
     if (s.allocations != g.expected_allocations) add_reason(c, "alloc_count_mismatch");
@@ -343,9 +337,9 @@ CallCheck check_call(const Geometry& g) {
 CallCheck checked_call(const Options& o, int version, const Geometry& g, const std::vector<float>& in,
                        std::vector<float>& out, float* total) {
     v001::reset_temp_stats();
-    g_poison_fresh = o.poison;
+    if (o.poison) v001::set_poison(true);
     call_kernel(o, version, in, out, total);
-    g_poison_fresh = false;
+    if (o.poison) v001::set_poison(false);
     return check_call(g);
 }
 
@@ -434,11 +428,12 @@ int cmd_gen(int argc, char** argv) {
 
 void print_call(const Options& o, int version, const Geometry& g, const CallCheck& c, const char* prefix) {
     std::printf("%skernel=%s version=%s H=%zu W=%zu radius=%d peak_temp_bytes=%zu expected_peak_temp_bytes=%zu "
-                "temp_allocations=%zu expected_temp_allocations=%zu leaked_temp_bytes=%zu poison=%d compiler=\"%s\" "
-                "build_variant=%s build_id=%s status=%s\n",
+                "temp_allocations=%zu expected_temp_allocations=%zu leaked_temp_bytes=%zu poison=%d accounting=%s "
+                "compiler=\"%s\" build_variant=%s build_id=%s status=%s\n",
                 prefix, o.kernel.c_str(), kVersions[version].name, o.h, o.w, o.kernel == "k1" ? o.radius : -1, c.peak,
                 g.expected_peak, c.allocations, g.expected_allocations, c.live, o.poison ? 1 : 0,
-                compiler_id().c_str(), v001::kBuildVariant, v001::kBuildId, c.valid ? "ok" : c.reason.c_str());
+                v001::kAccounting ? "on" : "off", compiler_id().c_str(), v001::kBuildVariant, v001::kBuildId,
+                c.valid ? "ok" : c.reason.c_str());
 }
 
 int cmd_run(const Options& o) {
@@ -503,15 +498,20 @@ long minor_faults() {
     return u.ru_minflt;
 }
 
-// Call order (ADR-0003 section 5). Block b runs the versions in the order of
-// sequence b mod (number of sequences), as positions into o.versions.
+// Call order (ADR-0003 section 5, revised after the owner's PR #4 review,
+// item 7). Launch L's block b runs the versions in the order of sequence
+// (b + L) mod (number of sequences), as positions into o.versions.
 // One version: trivial. Two versions: (0,1), (1,0) = ABBA. Three versions: the
-// Williams design for n = 3, in which every version takes every position twice
-// and every ordered pair is adjacent within a block twice per 6 blocks.
+// six Williams sequences for n = 3, arranged so that the call stream is
+// balanced across block boundaries too: over one cycle of 18 calls (taken
+// cyclically) every ordered pair of different versions is adjacent exactly 3
+// times and no version follows itself. Within blocks, every version takes
+// every position twice per cycle. The launch rotation makes each of launches
+// 0, 1, 2 start with a different version.
 std::vector<std::vector<int>> order_sequences(std::size_t nv) {
     if (nv == 1) return {{0}};
     if (nv == 2) return {{0, 1}, {1, 0}};
-    return {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}, {0, 2, 1}, {1, 0, 2}};
+    return {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}, {1, 0, 2}, {0, 2, 1}};
 }
 
 struct Row {
@@ -532,9 +532,12 @@ struct Row {
 int cmd_time(const Options& o) {
     // PR #3 review item 1: instrumented builds never produce timing evidence.
     const std::string variant = v001::kBuildVariant;
-    if (V001_SANITIZED || (variant != "primary" && variant != "native"))
+    if (V001_SANITIZED || (variant != "primary" && variant != "native" && variant != "uncounted"))
         usage("time refuses build variant '" + variant + "'" + (V001_SANITIZED ? " (sanitizer build)" : "") +
-              ": only primary and native builds may produce timing rows");
+              ": only primary, native and uncounted builds may produce timing rows");
+    // PR #4 review item 4: timing uses the ordinary allocation functions only.
+    if (v001::poison_supported())
+        usage("time refuses the correctness binary v001_check (replaced allocation functions); use v001_harness");
     // PR #3 review item 5: formal timing uses only the PLAN.md section 2 input.
     if (o.fill != "splitmix") usage("time accepts only --fill splitmix (the PLAN.md section 2 input)");
     if (!o.injects.empty()) usage("time does not accept --inject (special values are a correctness check only)");
@@ -565,8 +568,16 @@ int cmd_time(const Options& o) {
         if (!need_header && first != kRawHeader) usage("existing CSV " + o.csv + " has a different header");
     }
 
-    // Untimed equivalence pre-check: no rows are written if versions disagree.
-    for (std::size_t i = 0; i < nv; ++i) checked_call(o, o.versions[i], geo[i], in, outs[i], &totals[i]);
+    // Untimed pre-check (PR #4 review item 1): every version's call must pass
+    // its validity checks and all outputs must agree; otherwise no rows are written.
+    for (std::size_t i = 0; i < nv; ++i) {
+        const CallCheck c = checked_call(o, o.versions[i], geo[i], in, outs[i], &totals[i]);
+        if (!c.valid) {
+            std::fprintf(stderr, "v001_harness: pre-check call of %s failed (%s); no rows written\n",
+                         kVersions[o.versions[i]].name, c.reason.c_str());
+            return 3;
+        }
+    }
     for (std::size_t i = 1; i < nv; ++i) {
         std::size_t first = 0;
         if (count_mismatches(outs[0], totals[0], outs[i], totals[i], k2, &first) != 0) {
@@ -581,7 +592,7 @@ int cmd_time(const Options& o) {
     std::vector<std::uint64_t> seen(nv, 0);
     volatile float sink = 0.0f;
     for (std::uint64_t b = 0; b < o.warmup + calls; ++b) {
-        const auto& seq = seqs[b % seqs.size()];
+        const auto& seq = seqs[(b + o.launch) % seqs.size()];
         for (std::size_t pos = 0; pos < nv; ++pos) {
             const std::size_t vi = static_cast<std::size_t>(seq[pos]);
             const std::uint64_t n = seen[vi]++;
@@ -612,17 +623,20 @@ int cmd_time(const Options& o) {
 
     std::FILE* f = open_out(o.csv, "a");
     if (need_header) std::fprintf(f, "%s\n", kRawHeader);
+    // Uncounted builds measure nothing about temporaries: write "na" there.
+    auto num = [](std::size_t v) { return v001::kAccounting ? std::to_string(v) : std::string("na"); };
     for (const Row& r : rows) {
         const Geometry& g = geo[static_cast<std::size_t>(
             std::find(o.versions.begin(), o.versions.end(), r.version) - o.versions.begin())];
         std::fprintf(f,
                      "%s,%s,%s,%zu,%zu,%d,%" PRIu64 ",%s,%s,%s,%s,%" PRIu64 ",%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64
-                     ",%.9e,%ld,%zu,%zu,%zu,%zu,%zu,%d,%s\n",
+                     ",%.9e,%ld,%s,%zu,%s,%s,%zu,%d,%s\n",
                      kRawSchema, o.kernel.c_str(), kVersions[r.version].name, o.h, o.w,
                      o.kernel == "k1" ? o.radius : -1, o.seed, kTimingInput, compiler_id().c_str(),
                      v001::kBuildVariant, v001::kBuildId, o.launch, r.warm ? "warmup" : "timed", r.call, r.block,
-                     r.position, r.seconds, r.minflt, r.check.peak, g.expected_peak, r.check.live,
-                     r.check.allocations, g.expected_allocations, r.check.valid ? 1 : 0, r.check.reason.c_str());
+                     r.position, r.seconds, r.minflt, num(r.check.peak).c_str(), g.expected_peak,
+                     num(r.check.live).c_str(), num(r.check.allocations).c_str(), g.expected_allocations,
+                     r.check.valid ? 1 : 0, r.check.reason.c_str());
     }
     if (std::fclose(f) != 0) return 4;
     if (invalid != 0) {
@@ -633,8 +647,11 @@ int cmd_time(const Options& o) {
 }
 
 int cmd_info() {
-    std::printf("build_variant=%s build_id=%s compiler=\"%s\" sanitized=%d versions=A,A+,B\n", v001::kBuildVariant,
-                v001::kBuildId, compiler_id().c_str(), V001_SANITIZED);
+    std::printf("build_variant=%s build_id=%s compiler=\"%s\" sanitized=%d poison_supported=%d accounting=%s "
+                "binary=%s versions=A,A+,B\n",
+                v001::kBuildVariant, v001::kBuildId, compiler_id().c_str(), V001_SANITIZED,
+                v001::poison_supported() ? 1 : 0, v001::kAccounting ? "on" : "off",
+                v001::poison_supported() ? "v001_check" : "v001_harness");
     return 0;
 }
 
@@ -749,6 +766,20 @@ int cmd_selftest() {
             expect(pos_count[a][b] == 2, "Williams: each version in each position twice");
             expect(a == b ? pair_count[a][b] == 0 : pair_count[a][b] == 2, "Williams: each ordered pair adjacent twice");
         }
+    // Across block boundaries too (PR #4 review item 7): the 18-call cycle, taken
+    // cyclically, has each ordered pair of different versions adjacent 3 times.
+    std::vector<int> stream;
+    for (const auto& s : seqs) stream.insert(stream.end(), s.begin(), s.end());
+    int cyc[3][3] = {};
+    for (std::size_t i = 0; i < stream.size(); ++i)
+        ++cyc[stream[i]][stream[(i + 1) % stream.size()]];
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b)
+            expect(a == b ? cyc[a][b] == 0 : cyc[a][b] == 3, "schedule: cyclic carry-over balance across blocks");
+    for (int l = 0; l < 3; ++l)
+        for (int m = l + 1; m < 3; ++m)
+            expect(seqs[static_cast<std::size_t>(l)][0] != seqs[static_cast<std::size_t>(m)][0],
+                   "schedule: launches 0-2 start with different versions");
     std::printf("selftest: %s (%d failure%s)\n", failures ? "FAILED" : "ok", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-04 (V-003 merged as PR #3; V-004 phases 1–3 — ADR-0003 Proposed, versions A+ and B, validation — in a draft PR; no benchmarks; V-001b still blocked on source access)
+Updated: 2026-12-04 (V-003 merged as PR #3; V-004 in draft PR #4, revised after the owner's review (ADR-0003 revision 2, analysis script, Valgrind, uncounted variant); no benchmarks; V-001b still blocked on source access)
 
 ## Verified completed
 
@@ -17,7 +17,16 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 phases 1–3 — ADR-0003 Prop
   - **ADR-0003 (Proposed)**, `docs/decisions/0003-three-way-rq1-comparison.md`. It defines three implementations (A unchanged; A+ = A without zero-fill; B = rolling buffers), plus fairness rules, instrumentation controls (same counting allocator, allocation counts checked, poisoned allocations in correctness runs), and A ≡ A+ ≡ B correctness. It proposes a Williams design with 24 calls per version, the pairwise bootstrap statistics, and RQ1 criteria. The historical B-vs-A rule is kept verbatim, and B must also beat A+ by the same criterion on the same kernel. Thresholds are pre-registered. It also contains the analytic memory tables.
   - **Code:** `kernels_aplus.cpp`, `kernels_b.cpp`, a default-initializing allocator, `RingCursor`, and the fused K2 helper in `v001.hpp`. In the driver: a `compare` command (level 3), `--poison`, a per-call allocation-count check, the three-version timing order with untimed equivalence pre- and post-checks, and raw schema `v001-raw-3`. `check.py` covers levels 1–5 for every version.
   - Version A is unchanged in source and in object code.
-  - **No benchmarks have been run.** The bootstrap statistics script is the next slice.
+  - **Owner review of PR #4 (2026-12-04).** Approved: the A / A+ / B strategy, K1 rolling buffers, K2 fusion and the unchanged A. Approved in principle: rule 7.1, 24 Williams-design calls per version per launch, an uncounted instrumentation variant, and A++ deferred outside the gate. All 8 requested changes are applied in PR #4:
+    1. pre-check validity enforced, with no rows written on failure;
+    2. paired, launch-stratified circular block bootstrap (runs of one schedule cycle) pre-registered;
+    3. Bonferroni over the two kernels for rule 7.1, with the historical 95 % rule kept and also required;
+    4. poisoning confined to a correctness-only binary `v001_check`, so the timing binary `v001_harness` uses the library's allocation functions;
+    5. Valgrind memcheck (`memcheck.sh`) as independent uninitialized-read validation; MSan not feasible here; a CI step proposed;
+    6. `experiments/V-001/analysis/analyze.py` with synthetic-data tests;
+    7. block orders rearranged so carry-over is balanced across block boundaries, launch rotation, and a launch-major run order;
+    8. `build.sh --uncounted` (supplementary only).
+  - **No benchmarks have been run.** ADR-0003 is still *Proposed*; formal measurement waits for its acceptance.
 
 ## Blocked
 
@@ -34,7 +43,7 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 phases 1–3 — ADR-0003 Prop
 
 ## Next recommended task
 
-- Owner review of the V-004 PR and of ADR-0003. Then the next V-004 slice: the bootstrap statistics script (ADR-0003 section 6) with tests on synthetic data, with no measurements. A formal RQ1 run only after ADR-0003 is accepted, following `experiments/V-001/results/README.md`.
+- Owner review of PR #4 revision 2 and acceptance (or not) of ADR-0003. Then the last V-004 slice: the first formal within-session RQ1 run, following `experiments/V-001/results/README.md` (launch-major order, both binaries checked, memcheck, `analyze.py` at the pre-registered settings).
 - V-001b resumes once the owner unblocks source access (see backlog).
 
 ## Open decisions for the human owner
@@ -45,13 +54,25 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 phases 1–3 — ADR-0003 Prop
 - How to unblock V-001b: attach `modular/modular` read-only to the scheduled task's repository scope (or approve a pinned shallow clone), or run V-001b in an attended session where web-fetch approvals can be granted.
 - Whether Halide and/or Futhark may be installed as specialist baselines (new dependencies need approval).
 - V-003 version A loop structure: **approved by the owner 2026-12-04** (PR #3 review).
-- Stronger C++ control: **approved in principle by the owner 2026-12-04** as part of the eventual RQ1 criteria. ADR-0003 (Proposed) now asks:
-  1. Accept rule 7.1 (B must beat both A and A+ on the same kernel)?
-  2. Accept 24 timed calls per version for three-version runs?
-  3. Add A++ (temporaries reused across calls), reported only?
-  4. Build an "uncounted" instrumentation-cost variant first?
+- ADR-0003 revision 2 (Proposed). Accept or change:
+  - the paired circular block bootstrap (run length 6);
+  - Bonferroni over two kernels, with the historical 95 % rule also required;
+  - the launch-major order and launch rotation;
+  - the falsified/inconclusive split.
+  Rule 7.1, the 24 Williams-design calls, the uncounted variant and deferring A++ were approved in principle in the PR #4 review.
+- Approve or decline a correctness-only CI step that installs Valgrind and runs `memcheck.sh` (a `.github/workflows/` change only the owner makes).
 
 ## Last agent run
+
+- 2026-12-04, Claude Code session (owner review of PR #4, items 1–8; no benchmarks, no V-005, ADR not accepted on the owner's behalf).
+  - Tests: `python -m unittest discover -s tests -v` → 119 tests, all passed, none skipped locally (about 2 min). The 87 earlier tests had 2 V-003 tests adapted: one for the new command count; one so that its mutations fail from the second call, because a failure in the pre-check now aborts the run. Added: 6 regression tests in `tests/test_v004_aplus_b.py` and 26 in `tests/test_v004_analysis.py`.
+  - Correctness on fresh builds: `check.py --shapes S,M,L,N` → 2,163 passed, 0 failed on `v001_check` (poisoned) and on `v001_harness`, for clang++ 18.1.3 (`f3a2eb8b19b72cf6`) and g++ 13.3.0 (`ebef36d6e79cfbf0`). Default checks: 2,099 each on both native builds, both uncounted builds and the g++ sanitizer build; level 3 at M on the sanitizer build: 852. `selftest` ok on all seven builds.
+  - Valgrind memcheck (`memcheck.sh`, 68 runs) clean on both primary `v001_harness` binaries. It detects the A+ and B uninitialized-read mutants without poisoning.
+  - Audits: 0 FMA and 0 integer divisions in every kernel object. The A, A+ and B kernel objects are byte-identical to PR #4 revision 1, and A to `main`. `v001_harness` defines no `operator new`.
+  - Mutation sweep (scratch copies, g++, correctness binary): 15 mutants, all caught. That is the 14 earlier ones plus reverting the schedule to revision 1, which `selftest` caught.
+  - Limitations: MSan is unavailable (no runtime, no instrumented C++ library). Valgrind is not in CI (the test skips there). The bootstrap captures serial dependence only up to 6 blocks and only within a session. The timing schedule and analysis have been verified on synthetic data and smoke runs only.
+
+## Earlier agent runs
 
 - 2026-12-04, Claude Code session (owner request: V-004 phases 1–3; no formal benchmarking; no V-005).
   - ADR-0003 drafted (Proposed). A+ and B implemented for K1 and K2; harness, `check.py`, docs and tests extended.
@@ -60,8 +81,6 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 phases 1–3 — ADR-0003 Prop
   - Code audits: 0 FMA and 0 integer divisions in every kernel object. Version A's disassembly is identical to `main` with both compilers. A has exactly 4 more `memset` references than A+ (the 4 value-initialized temporaries).
   - Mutation checks (scratch copies, g++): 14 injected defects in A+ and B were all caught. They cover ring prologue, overwrite slot, read slot, input row, both cursor wraps, K2 row order, FMA, tail lane, ring size, total order, missing release, and two A+ skipped rows. One further mutant first written for the cursor was equivalent (no behavioural change) and was replaced by a real off-by-one, which was caught.
   - Limitations: the clang++ sanitizer build cannot link here. The poison check only detects uninitialized reads that reach a checked output. The post-timing output check and the timing protocol were tested only with mutated kernels and smoke runs.
-
-## Earlier agent runs
 
 - 2026-12-04, Claude Code session (owner review of PR #3, items 1–8). Applied on PR #3 only; V-004 not started; no benchmarks; numeric contract unchanged.
   - Tests: `python -m unittest discover -s tests -v` → 70 tests, all passed (58 before + 12 new regression tests; about 30 s).
