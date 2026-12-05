@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-04 (V-003 merged as PR #3; V-004 in draft PR #4, revised after the owner's review (ADR-0003 revision 2, analysis script, Valgrind, uncounted variant); no benchmarks; V-001b still blocked on source access)
+Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 after the owner's second review: analysis safeguards, Valgrind in CI, formal runner prepared; no benchmarks; ADR-0003 still Proposed; V-001b still blocked on source access)
 
 ## Verified completed
 
@@ -26,7 +26,14 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 in draft PR #4, revised after 
     6. `experiments/V-001/analysis/analyze.py` with synthetic-data tests;
     7. block orders rearranged so carry-over is balanced across block boundaries, launch rotation, and a launch-major run order;
     8. `build.sh --uncounted` (supplementary only).
-  - **No benchmarks have been run.** ADR-0003 is still *Proposed*; formal measurement waits for its acceptance.
+  - **Owner review of revision 2 (2026-12-05).** Approved in principle: the paired circular block bootstrap with six-block runs, Bonferroni 97.5 % intervals, keeping the historical 95 % rule, the schedule and launch rotation, the uncounted variant, deferring A++, and Valgrind as a correctness-only CI dependency. Six safeguards were requested, all applied in PR #4 revision 3:
+    1. `analyze.py` re-checks raw accounting against independent formulas and refuses inconsistent rows;
+    2. the pre-registered input seed 1 is enforced everywhere;
+    3. the gate classification and the statistical interpretation are reported separately;
+    4. CI installs Valgrind, cannot skip the Valgrind test, and runs a full memcheck job;
+    5. synthetic regression tests for these checks;
+    6. `experiments/V-001/run_formal.py` and `results/CHECKLIST.md` (prepared, refuses until ADR-0003 is Accepted, not executed).
+  - **No benchmarks have been run.** ADR-0003 is still *Proposed*; formal measurement waits for the owner's final authorization.
 
 ## Blocked
 
@@ -43,7 +50,7 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 in draft PR #4, revised after 
 
 ## Next recommended task
 
-- Owner review of PR #4 revision 2 and acceptance (or not) of ADR-0003. Then the last V-004 slice: the first formal within-session RQ1 run, following `experiments/V-001/results/README.md` (launch-major order, both binaries checked, memcheck, `analyze.py` at the pre-registered settings).
+- Owner's final review of PR #4 revision 3, acceptance (or not) of ADR-0003, and merge. Then, only with the owner's authorization, the formal run: `python experiments/V-001/run_formal.py --label <label> --authorize "<note>"` on a quiet machine, following `experiments/V-001/results/CHECKLIST.md`.
 - V-001b resumes once the owner unblocks source access (see backlog).
 
 ## Open decisions for the human owner
@@ -54,15 +61,17 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 in draft PR #4, revised after 
 - How to unblock V-001b: attach `modular/modular` read-only to the scheduled task's repository scope (or approve a pinned shallow clone), or run V-001b in an attended session where web-fetch approvals can be granted.
 - Whether Halide and/or Futhark may be installed as specialist baselines (new dependencies need approval).
 - V-003 version A loop structure: **approved by the owner 2026-12-04** (PR #3 review).
-- ADR-0003 revision 2 (Proposed). Accept or change:
-  - the paired circular block bootstrap (run length 6);
-  - Bonferroni over two kernels, with the historical 95 % rule also required;
-  - the launch-major order and launch rotation;
-  - the falsified/inconclusive split.
-  Rule 7.1, the 24 Williams-design calls, the uncounted variant and deferring A++ were approved in principle in the PR #4 review.
-- Approve or decline a correctness-only CI step that installs Valgrind and runs `memcheck.sh` (a `.github/workflows/` change only the owner makes).
+- ADR-0003 revision 3 (Proposed): final acceptance and formal-run authorization. Its methodology was approved in principle on 2026-12-05. Still open: keep or rename the falsified/inconclusive gate labels, now that the statistical interpretation is reported alongside them.
 
 ## Last agent run
+
+- 2026-12-05, Claude Code session (owner review of PR #4 revision 2, safeguards 1–6; no benchmarks, no V-005, ADR-0003 left Proposed).
+  - Tests: `python -m unittest discover -s tests -v` → 146 tests, all passed (about 2 min); with `V001_REQUIRE_VALGRIND=1`, as in CI, none skipped. Added 16 analysis tests (accounting, numerics, seeds, interpretation), 10 runner tests and 1 workflow test; extended 2 harness tests. Every earlier synthetic test passes unchanged, except that its data now carry formula-consistent accounting fields, and the one invalid-row case now also sets a peak that matches its stated reason.
+  - CI now installs Valgrind (an approved correctness-only dependency) and runs a full memcheck job; the Valgrind test cannot skip there.
+  - Formal runner dry run on this host: all environment checks pass except "ADR-0003 accepted" and (while editing) "git tree clean"; a formal run is refused (exit 2) and nothing is written. **No measurement was taken.**
+  - Kernel code, numeric contract, thresholds and historical rules unchanged.
+
+## Earlier agent runs
 
 - 2026-12-04, Claude Code session (owner review of PR #4, items 1–8; no benchmarks, no V-005, ADR not accepted on the owner's behalf).
   - Tests: `python -m unittest discover -s tests -v` → 119 tests, all passed, none skipped locally (about 2 min). The 87 earlier tests had 2 V-003 tests adapted: one for the new command count; one so that its mutations fail from the second call, because a failure in the pre-check now aborts the run. Added: 6 regression tests in `tests/test_v004_aplus_b.py` and 26 in `tests/test_v004_analysis.py`.
@@ -71,8 +80,6 @@ Updated: 2026-12-04 (V-003 merged as PR #3; V-004 in draft PR #4, revised after 
   - Audits: 0 FMA and 0 integer divisions in every kernel object. The A, A+ and B kernel objects are byte-identical to PR #4 revision 1, and A to `main`. `v001_harness` defines no `operator new`.
   - Mutation sweep (scratch copies, g++, correctness binary): 15 mutants, all caught. That is the 14 earlier ones plus reverting the schedule to revision 1, which `selftest` caught.
   - Limitations: MSan is unavailable (no runtime, no instrumented C++ library). Valgrind is not in CI (the test skips there). The bootstrap captures serial dependence only up to 6 blocks and only within a session. The timing schedule and analysis have been verified on synthetic data and smoke runs only.
-
-## Earlier agent runs
 
 - 2026-12-04, Claude Code session (owner request: V-004 phases 1–3; no formal benchmarking; no V-005).
   - ADR-0003 drafted (Proposed). A+ and B implemented for K1 and K2; harness, `check.py`, docs and tests extended.

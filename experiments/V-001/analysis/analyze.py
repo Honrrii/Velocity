@@ -46,6 +46,15 @@ Pre-registered method (ADR-0003 sections 5-7, revised 2026-12-04):
 * Bootstrap: 10,000 resamples, Python `random.Random` seeded with the string
   "20261202:<configuration key>", draws in the order coded below.
 * Native and uncounted rows are summarized as supplementary evidence only.
+* Raw accounting is re-checked, not trusted: expected peak bytes and
+  allocation counts must equal the formulas in this file; in counted builds
+  the measured fields must imply exactly the row's invalid reasons (valid=1
+  only with none); uncounted rows must carry "na"; every row must use the
+  pre-registered input seed 1. Violations refuse the input.
+* Reported separately from the gate: a statistical interpretation per kernel
+  and overall ("improvement supported", "improvement excluded" when a decision
+  interval lies wholly above 0.90, else "undetermined"). The gate label
+  "falsified" is not, by itself, a statistical demonstration of no effect.
 """
 from __future__ import annotations
 
@@ -70,7 +79,9 @@ CYCLE = 6
 THRESHOLD = 0.90
 MAX_WIDTH = 0.10
 RESAMPLES = 10_000
-SEED = 20261202
+SEED = 20261202  # bootstrap RNG seed
+PREREGISTERED_SEED = 1  # input seed for every timing row (PLAN.md section 2)
+KNOWN_REASONS = {'peak_mismatch', 'temp_leak', 'alloc_count_mismatch', 'output_mismatch'}
 ALPHA = 0.05
 N_KERNELS = 2  # Bonferroni family for "K1 or K2" (ADR-0003 section 7)
 GATE_SHAPES = ((2048, 2048), (8192, 8192))
@@ -145,34 +156,129 @@ def key_str(key):
     return f'{kernel} {h}x{w} r={radius} {compiler} {variant}'
 
 
+def expected_peak_bytes(kernel, version, h, w, radius):
+    """Analytic peak live temporary bytes (PLAN.md section 3; ADR-0003 section 8), computed here
+    independently of the harness. A+ has A's memory plan."""
+    full = version != 'B'
+    if kernel == 'k1':
+        k = 2 * radius + 1
+        return 4 * (h if full else k) * (w - k + 1)
+    return 4 * ((2 * h - 2) if full else 3) * (w - 2)
+
+
+def expected_allocations(kernel, version):
+    """ADR-0003 section 1: K1 one temporary in every version; K2 three in A and A+, one in B."""
+    return 1 if kernel == 'k1' or version == 'B' else 3
+
+
+def _int(value, where, name, problems, minimum=None):
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        problems.append(f'{where}: {name}={value!r} is not an integer')
+        return None
+    if minimum is not None and v < minimum:
+        problems.append(f'{where}: {name}={v} is below {minimum}')
+        return None
+    return v
+
+
+def check_row(r, problems):
+    """Type, range and accounting checks for one row (owner review of PR #4 revision 2, item 1).
+
+    The harness's `valid` flag is not trusted: the expected peak and allocation
+    count must equal the formulas above, and in counted builds the measured
+    fields must justify exactly the reasons given (and `valid=1` only when
+    there are none). Uncounted builds must carry "na" in the measured fields.
+    Returns the typed row, or None if a field could not be parsed.
+    """
+    where = r['_where']
+    n0 = len(problems)
+    t = dict(r)
+    for k in ('H', 'W', 'launch', 'call', 'block', 'position', 'expected_peak_temp_bytes',
+              'expected_temp_allocations', 'minflt'):
+        t[k] = _int(r[k], where, k, problems, minimum=0)
+    for k in ('radius', 'seed'):
+        t[k] = _int(r[k], where, k, problems)
+    t['valid'] = _int(r['valid'], where, 'valid', problems)
+    try:
+        t['seconds'] = float(r['seconds'])
+    except ValueError:
+        problems.append(f'{where}: seconds={r["seconds"]!r} is not a number')
+        t['seconds'] = None
+    if len(problems) > n0:
+        return None
+    if r['schema'] != SCHEMA:
+        problems.append(f'{where}: schema {r["schema"]!r}')
+    if r['input'] != 'splitmix64':
+        problems.append(f'{where}: input {r["input"]!r} is not the PLAN.md input')
+    if t['seed'] != PREREGISTERED_SEED:
+        problems.append(f'{where}: seed {t["seed"]} is not the pre-registered timing seed {PREREGISTERED_SEED}')
+    if r['build_variant'] not in TIMING_VARIANTS:
+        problems.append(f'{where}: build variant {r["build_variant"]!r} may not produce timing evidence')
+    if r['version'] not in VERSIONS:
+        problems.append(f'{where}: unknown version {r["version"]!r}')
+    if r['kernel'] not in ('k1', 'k2'):
+        problems.append(f'{where}: unknown kernel {r["kernel"]!r}')
+    if r['phase'] not in ('warmup', 'timed'):
+        problems.append(f'{where}: unknown phase {r["phase"]!r}')
+    if t['valid'] not in (0, 1):
+        problems.append(f'{where}: valid must be 0 or 1')
+    if not (math.isfinite(t['seconds']) and t['seconds'] > 0):
+        problems.append(f'{where}: seconds must be positive and finite')
+    if len(problems) > n0:
+        return t
+    h, w, radius, kernel, version = t['H'], t['W'], t['radius'], r['kernel'], r['version']
+    if kernel == 'k1' and not (radius >= 0 and 2 * radius + 1 <= min(h, w)):
+        problems.append(f'{where}: k1 radius {radius} does not fit {h}x{w}')
+        return t
+    if kernel == 'k2' and not (radius == -1 and h >= 3 and w >= 3):
+        problems.append(f'{where}: k2 needs radius -1 and at least 3x3')
+        return t
+    if t['expected_peak_temp_bytes'] != expected_peak_bytes(kernel, version, h, w, radius):
+        problems.append(f'{where}: expected_peak_temp_bytes {t["expected_peak_temp_bytes"]} is not the analytic '
+                        f'{expected_peak_bytes(kernel, version, h, w, radius)}')
+    if t['expected_temp_allocations'] != expected_allocations(kernel, version):
+        problems.append(f'{where}: expected_temp_allocations {t["expected_temp_allocations"]} is not '
+                        f'{expected_allocations(kernel, version)}')
+    reasons = [x for x in r['invalid_reason'].split(';') if x] if r['invalid_reason'] else []
+    if len(set(reasons)) != len(reasons) or not set(reasons) <= KNOWN_REASONS:
+        problems.append(f'{where}: invalid_reason {r["invalid_reason"]!r} is not a set of known reasons')
+    if (t['valid'] == 1) != (not reasons):
+        problems.append(f'{where}: valid={t["valid"]} is inconsistent with invalid_reason {r["invalid_reason"]!r}')
+    measured = ('peak_temp_bytes', 'live_temp_bytes_after', 'temp_allocations')
+    if r['build_variant'] == 'uncounted':
+        for k in measured:
+            if r[k] != 'na':
+                problems.append(f'{where}: uncounted build must write na in {k}, found {r[k]!r}')
+        if set(reasons) - {'output_mismatch'}:
+            problems.append(f'{where}: uncounted build cannot report {r["invalid_reason"]!r}')
+        return t
+    for k in measured:
+        t[k] = _int(r[k], where, k, problems, minimum=0)
+    if any(t[k] is None for k in measured):
+        return t
+    implied = set()
+    if t['peak_temp_bytes'] != t['expected_peak_temp_bytes']:
+        implied.add('peak_mismatch')
+    if t['live_temp_bytes_after'] != 0:
+        implied.add('temp_leak')
+    if t['temp_allocations'] != t['expected_temp_allocations']:
+        implied.add('alloc_count_mismatch')
+    if implied != set(reasons) - {'output_mismatch'}:
+        problems.append(f'{where}: accounting fields imply {sorted(implied) or "no problem"} but the row reports '
+                        f'{r["invalid_reason"]!r} (valid={t["valid"]})')
+    return t
+
+
 def validate(rows):
-    """Integrity and schedule checks. Raises Refused with every problem found."""
+    """Integrity, accounting and schedule checks. Raises Refused with every problem found."""
     problems = []
     typed = []
     for r in rows:
-        try:
-            t = dict(r)
-            for k in ('H', 'W', 'radius', 'seed', 'launch', 'call', 'block', 'position', 'valid'):
-                t[k] = int(r[k])
-            t['seconds'] = float(r['seconds'])
-        except ValueError:
-            problems.append(f'{r["_where"]}: non-numeric field')
-            continue
-        if r['schema'] != SCHEMA:
-            problems.append(f'{r["_where"]}: schema {r["schema"]!r}')
-        if r['input'] != 'splitmix64':
-            problems.append(f'{r["_where"]}: input {r["input"]!r} is not the PLAN.md input')
-        if r['build_variant'] not in TIMING_VARIANTS:
-            problems.append(f'{r["_where"]}: build variant {r["build_variant"]!r} may not produce timing evidence')
-        if r['version'] not in VERSIONS:
-            problems.append(f'{r["_where"]}: unknown version {r["version"]!r}')
-        if r['phase'] not in ('warmup', 'timed'):
-            problems.append(f'{r["_where"]}: unknown phase {r["phase"]!r}')
-        if t['valid'] not in (0, 1):
-            problems.append(f'{r["_where"]}: valid must be 0 or 1')
-        if not (t['seconds'] > 0 and math.isfinite(t['seconds'])):
-            problems.append(f'{r["_where"]}: seconds must be positive and finite')
-        typed.append(t)
+        t = check_row(r, problems)
+        if t is not None:
+            typed.append(t)
     if problems:
         raise Refused(problems)
 
@@ -202,6 +308,11 @@ def validate(rows):
         if len({t['seed'] for t in rs}) != 1:
             problems.append(f'{name}: more than one seed')
         launches = sorted({t['launch'] for t in rs})
+        for launch in launches:
+            # The harness marks every row of a run output_mismatch, or none.
+            flags = {'output_mismatch' in t['invalid_reason'].split(';') for t in rs if t['launch'] == launch}
+            if len(flags) > 1:
+                problems.append(f'{name} launch {launch}: output_mismatch on some rows but not all')
         if tuple(launches) != LAUNCHES:
             problems.append(f'{name}: launches {launches}, expected {list(LAUNCHES)}')
         versions = sorted({t['version'] for t in rs})
@@ -310,6 +421,16 @@ def unpaired_bootstrap(blocks_by_launch, x, y, resamples, rng):
     return sorted(out)
 
 
+def position(interval):
+    """Where a decision interval lies relative to the 0.90 threshold (statistical reading only)."""
+    lo, hi = interval
+    if hi <= THRESHOLD:
+        return 'meets'      # a >= 10 % improvement is supported at the interval's level
+    if lo > THRESHOLD:
+        return 'excludes'   # a >= 10 % improvement is ruled out at the interval's level
+    return 'straddles'      # the threshold is inside the interval: neither shown nor ruled out
+
+
 def analyze_config(key, rs, resamples):
     blocks = timed_blocks(rs)
     rng = random.Random(f'{SEED}:{key_str(key)}')
@@ -328,12 +449,14 @@ def analyze_config(key, rs, resamples):
              'slower': quantile(d, 0.025) > 1.0}
         if (x, y) != ('A+', 'A'):
             c['adr0003_pass'] = hi <= THRESHOLD and all(r <= THRESHOLD for r in launch_r)
+            c['interval_position'] = position((lo, hi))
         res['comparisons'][f'{x}/{y}'] = c
     hist = unpaired_bootstrap(blocks, 'B', 'A', resamples, rng)
     h_lo, h_hi = quantile(hist, 0.025), quantile(hist, 0.975)
     res['historical'] = {'rho': ratio(blocks, 'B', 'A'), 'interval_95': [h_lo, h_hi], 'width': h_hi - h_lo,
                          'per_launch': per_launch_ratios(blocks, 'B', 'A')}
     res['historical']['pass'] = h_hi <= THRESHOLD and all(r <= THRESHOLD for r in res['historical']['per_launch'])
+    res['historical']['interval_position'] = position((h_lo, h_hi))
     return res
 
 
@@ -378,8 +501,18 @@ def analyze(rows, resamples=RESAMPLES):
                      and c['comparisons']['B/A+']['adr0003_pass'] for c in cs)
         widest = max(max(c['comparisons']['B/A']['paired_width'], c['comparisons']['B/A+']['paired_width'],
                          c['historical']['width']) for c in cs)
+        positions = [p for c in cs for p in (c['historical']['interval_position'],
+                                             c['comparisons']['B/A']['interval_position'],
+                                             c['comparisons']['B/A+']['interval_position'])]
+        if passed:
+            reading = 'improvement supported'
+        elif 'excludes' in positions:
+            reading = 'improvement excluded'
+        else:
+            reading = 'undetermined'
         kernels[kernel] = {'pass': passed, 'historical_pass': all(c['historical']['pass'] for c in cs),
-                           'widest_interval': widest, 'valid': all(c['valid'] for c in cs)}
+                           'widest_interval': widest, 'valid': all(c['valid'] for c in cs),
+                           'statistical_interpretation': reading}
     report['kernels'] = kernels
     if not all(k['valid'] for k in kernels.values()):
         outcome = 'invalid'
@@ -390,7 +523,21 @@ def analyze(rows, resamples=RESAMPLES):
     else:
         outcome = 'falsified'
     report['outcome'] = outcome
+    report['gate'] = {'success': 'met', 'invalid': 'no conclusion'}.get(outcome, 'not met')
     report['historical_rule_outcome'] = 'pass' if any(k['historical_pass'] for k in kernels.values()) else 'fail'
+    # Statistical reading, reported separately from the gate classification (owner review of PR #4
+    # revision 2, item 3). "falsified" above is the gate label (RQ1 not met, all decision intervals
+    # at most 0.10 wide); it does not by itself show that a >= 10 % improvement is absent. That needs
+    # a decision interval lying wholly above 0.90 ("improvement excluded") for every kernel.
+    readings = [k['statistical_interpretation'] for k in kernels.values()]
+    if outcome == 'invalid':
+        report['statistical_interpretation'] = 'no conclusion (invalid data)'
+    elif 'improvement supported' in readings:
+        report['statistical_interpretation'] = 'improvement supported'
+    elif all(r == 'improvement excluded' for r in readings):
+        report['statistical_interpretation'] = 'improvement excluded'
+    else:
+        report['statistical_interpretation'] = 'undetermined'
     return report
 
 
@@ -419,11 +566,12 @@ def main(argv=None):
     if args.out:
         with open(args.out, 'w', encoding='utf-8') as f:
             f.write(text + '\n')
-    print(f'outcome: {report["outcome"]} (historical rule: {report["historical_rule_outcome"]}; '
-          f'preregistered settings: {report["preregistered"]})')
+    print(f'gate outcome: {report["outcome"]} (gate {report["gate"]}; historical rule: '
+          f'{report["historical_rule_outcome"]}; preregistered settings: {report["preregistered"]})')
+    print(f'statistical interpretation (separate from the gate): {report["statistical_interpretation"]}')
     for k, v in report['kernels'].items():
         print(f'  {k}: pass={v["pass"]} historical={v["historical_pass"]} valid={v["valid"]} '
-              f'widest interval={v["widest_interval"]:.4f}')
+              f'widest interval={v["widest_interval"]:.4f} reading={v["statistical_interpretation"]}')
     return 0
 
 

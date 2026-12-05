@@ -15,5 +15,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # Correctness-only dependency, approved by the owner in the review of PR #4
+      # revision 2 (ADR-0003 section 3.6). Used by tests; never for timing.
+      - name: Install Valgrind (correctness only)
+        run: sudo apt-get update && sudo apt-get install -y valgrind
       - name: Run repository checks
+        env:
+          # Makes the Valgrind test fail, instead of skipping, if valgrind is missing.
+          V001_REQUIRE_VALGRIND: '1'
         run: python -m unittest discover -s tests -v
+
+  # Full Valgrind memcheck of versions A, A+ and B on the ordinary timing binary,
+  # for both primary compilers. Any Memcheck error fails the job (memcheck.sh
+  # exits non-zero; it also exits non-zero if valgrind is not installed).
+  memcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Valgrind (correctness only)
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Tool versions
+        run: valgrind --version && g++ --version | head -n 1 && clang++ --version | head -n 1
+      - name: Build primary harness (clang++ and g++)
+        run: experiments/V-001/harness/build.sh
+      - name: Valgrind memcheck (g++)
+        run: experiments/V-001/harness/memcheck.sh experiments/V-001/harness/build/g++/v001_harness
+      - name: Valgrind memcheck (clang++)
+        run: experiments/V-001/harness/memcheck.sh experiments/V-001/harness/build/clang++/v001_harness

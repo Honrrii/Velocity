@@ -433,10 +433,23 @@ class Pr4ReviewTests(unittest.TestCase):
                 self.assertEqual(r['valid'], '1')
             build_sh = (HARNESS / 'build.sh').read_text()
             self.assertIn('extra=(-DV001_UNCOUNTED=1)', build_sh)
+            # The analysis accepts real uncounted rows (na accounting) once the schedule is complete.
+            spec = importlib.util.spec_from_file_location('v001_an_u', ROOT / 'experiments' / 'V-001' / 'analysis' /
+                                                          'analyze.py')
+            an = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(an)
+            full = Path(d) / 'full.csv'
+            for launch in (0, 1, 2):
+                self.assertEqual(run_bin(exe, 'time', 'k2', '--shape', '20x24', '--versions', 'A,A+,B', '--csv', full,
+                                         '--launch', launch).returncode, 0)
+            self.assertEqual(len(an.validate(an.load_rows([str(full)]))), 3 * 27 * 3)
 
-    @unittest.skipUnless(shutil.which('valgrind'), 'valgrind not installed (proposed as a correctness-only CI tool)')
+    @unittest.skipUnless(shutil.which('valgrind') or os.environ.get('V001_REQUIRE_VALGRIND') == '1',
+                         'valgrind not installed (CI sets V001_REQUIRE_VALGRIND=1, so there this test cannot skip)')
     def test_valgrind_memcheck_clean_and_detects_uninitialized_reads(self):
         # Item 5: independent of NaN poisoning; runs on the ordinary timing binary.
+        # Approved as a correctness-only CI dependency (owner review of PR #4 revision 2, item 4).
+        self.assertIsNotNone(shutil.which('valgrind'), 'V001_REQUIRE_VALGRIND=1 but valgrind is not installed')
         cxx = COMPILERS[0]
         proc = subprocess.run([str(HARNESS / 'memcheck.sh'), str(binary(cxx)), '--quick'], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])

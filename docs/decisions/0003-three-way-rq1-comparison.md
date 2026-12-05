@@ -1,12 +1,13 @@
 # ADR-0003 — Three-way RQ1 comparison: A, A+ and B
 
 - Status: **Proposed** (requires human acceptance)
-- Date: 2026-12-04. Revision 2, same day, after the owner's review of PR #4 (items 1–8).
+- Date: 2026-12-04. Revision 2, same day, after the owner's review of PR #4 (items 1–8). Revision 3, 2026-12-05, after the owner's review of revision 2 (safeguards 1–6).
 - Decision owner: Human project owner
 - Related: ADR-0002 (Proposed; numeric policy and the RQ1 scoring rule), `experiments/V-001/PLAN.md`, `tasks/BACKLOG.md` (V-004), `experiments/V-001/harness/README.md`, `experiments/V-001/analysis/analyze.py` (the executable form of sections 5–7)
 - Owner input this ADR builds on:
   - 2026-12-04: the owner approved "in principle" a stronger C++ control as part of the eventual RQ1 pass/fail criteria, and asked for this ADR before any formal benchmark.
-  - PR #4 review, same day: the owner approved the A / A+ / B strategy, B's rolling buffers and K2 fusion, and keeping A unchanged. The owner approved in principle rule 7.1, 24 timed calls per version per launch in a Williams design, an uncounted instrumentation-control variant before formal benchmarking, and deferring A++ as a supplementary experiment outside the gate. Eight changes were requested; this revision addresses them.
+  - PR #4 review, same day: the owner approved the A / A+ / B strategy, B's rolling buffers and K2 fusion, and keeping A unchanged. The owner approved in principle rule 7.1, 24 timed calls per version per launch in a Williams design, an uncounted instrumentation-control variant before formal benchmarking, and deferring A++ as a supplementary experiment outside the gate. Eight changes were requested; revision 2 addressed them.
+  - Review of revision 2 (2026-12-05): the owner approved in principle the paired, launch-stratified circular block bootstrap with six-block runs; the Bonferroni-adjusted 97.5 % intervals; keeping the historical 95 % rule; the revised schedule and launch rotation; the uncounted supplementary variant; deferring A++; and **adding Valgrind as a correctness-only CI dependency**. Six safeguards were requested before final merge and benchmark authorization; revision 3 addresses them. **This ADR stays Proposed until the owner's final authorization.**
 - **No timing measurement has been taken.** Every number below is an input definition or an analytic prediction.
 
 ## Context
@@ -57,7 +58,7 @@ A+ differs from A only in the allocator's `construct` (default- instead of value
    - flags `--track-origins=yes`, error exit code, definite leaks counted as errors;
    - it fails on any use of an uninitialized value. Valgrind tracks definedness per bit through the computation; on 2026-12-04 it detected the uninitialized-read mutants of A+ and B without poisoning.
 
-   MemorySanitizer is not feasible in this environment: clang 18's MSan runtime is not installed, and MSan would also need an MSan-instrumented C++ standard library. Valgrind 3.22.0 is present as a system tool. The unit test that uses it skips when it is absent; CI currently lacks it. **Proposed for owner approval:** a correctness-only CI step installing Ubuntu's `valgrind` package and running `memcheck.sh` on the primary g++ and clang++ builds (a `.github/workflows/` change, which only the owner makes). Valgrind does not support AVX-512, so it runs on baseline-ISA builds only.
+   MemorySanitizer is not feasible in this environment: clang 18's MSan runtime is not installed, and MSan would also need an MSan-instrumented C++ standard library. Valgrind 3.22.0 is present as a system tool. **CI (approved by the owner 2026-12-05, added in revision 3):** both CI jobs install Ubuntu's `valgrind` package. The test job sets `V001_REQUIRE_VALGRIND=1`, so the Valgrind test *fails* instead of skipping if Valgrind is missing. A separate `memcheck` job builds the primary harness and runs the full `memcheck.sh` (68 runs) on the g++ and clang++ `v001_harness`; any Memcheck error, or a missing Valgrind, fails the job. Valgrind does not support AVX-512, so it runs on baseline-ISA builds only.
 
 ### 4. Correctness requirements (before any timing)
 
@@ -117,8 +118,25 @@ Added by this ADR, approved in principle by the owner as rule 7.1:
 5. **Not a success.**
    - *Inconclusive:* no kernel passes, and some decision interval of a non-passing kernel (paired 97.5 % for `ρ(B/A)` or `ρ(B/A+)`, or historical 95 % for `ρ(B/A)`) is wider than 0.10.
    - *Falsified:* no kernel passes, and none of those intervals is wider than 0.10.
+   - **Gate classification vs statistical interpretation** (revision 3, owner safeguard 3). The labels above are the **gate classification**, kept as historically proposed; *falsified* in this sense means only "the RQ1 gate was not met, and every decision interval is at most 0.10 wide". It does **not** by itself show that the hypothesized improvement is absent. For example, a narrow interval such as [0.88, 0.93] fails the gate but is still compatible with a ≥ 10 % improvement.
+
+     The analysis therefore reports, separately, a **statistical interpretation** for each comparison, each kernel and RQ1 as a whole:
+     - each decision interval *meets* the threshold (upper bound ≤ 0.90), *excludes* it (lower bound > 0.90), or *straddles* it;
+     - a kernel reads **improvement supported** if it passes the gate; **improvement excluded** if some required interval in one of its gate configurations lies wholly above 0.90, since then the kernel cannot meet the ≥ 10 % criterion everywhere; otherwise **undetermined**;
+     - RQ1 reads *supported* if any kernel is supported, *excluded* only if every kernel is excluded, and *undetermined* otherwise.
+
+     Reports must state both lines and must not call an *undetermined* reading a falsification of the hypothesis.
    - *Invalid:* any gate configuration contains a row with `valid=0`; no conclusion is drawn (PLAN.md section 7).
-   - The analysis **refuses** input with integrity or schedule errors: wrong schema, sanitizer rows, mixed build ids for one compiler and variant, duplicate rows, missing launches or gate configurations, more than one seed, or any deviation from section 5's schedule.
+   - The analysis **refuses** input with integrity or schedule errors: wrong schema, sanitizer rows, mixed build ids for one compiler and variant, duplicate rows, missing launches or gate configurations, or any deviation from section 5's schedule.
+   - **Input seed** (revision 3, owner safeguard 2): every timing row, in every configuration and with every compiler, must use the pre-registered input seed **1** (PLAN.md section 2). Any other seed, even a consistent one, is refused.
+   - **Raw accounting is re-checked, not trusted** (revision 3, owner safeguard 1). For every row:
+     - `expected_peak_temp_bytes` and `expected_temp_allocations` must equal the analytic formulas in `analyze.py`, which are independent of the harness and tested against `reference.py`;
+     - in counted builds, the measured peak, live bytes and allocation count must be non-negative integers and must imply **exactly** the row's reasons: `peak_mismatch`, `temp_leak` and `alloc_count_mismatch`, plus `output_mismatch`, which must then cover the whole launch;
+     - `valid=1` only with no reason, and `valid=0` only with at least one known reason;
+     - uncounted rows must carry `na` in the measured fields and may report only `output_mismatch`;
+     - minor faults must be non-negative integers; times must be positive and finite; the radius must fit the shape.
+
+     Any inconsistency refuses the input. A consistent `valid=0` row makes the outcome *invalid*.
 6. **Also reported, never scored:** `ρ(A+/A)` with its intervals; any case where A+ is slower than A (lower bound > 1), flagged as a control anomaly; regressions; the historical-rule result on its own; S, N and other radii; native and uncounted builds.
 7. **Interpretation limits.** A B-over-A+ speedup is evidence that this hand-written memory plan helps on this host. It is not evidence that a compiler can find the plan; that is RQ2/RQ3. A speedup of B over A+ still includes B's fewer allocations and page faults, which are part of its memory plan, so it must not be described as purely cache locality.
 
@@ -156,7 +174,13 @@ The following are fixed **before** any formal measurement:
 - the schedule (section 5);
 - the statistical method, confidence levels, Bonferroni family, number of resamples and seed (sections 6–7).
 
-The executable form is `experiments/V-001/analysis/analyze.py`, tested on synthetic data covering success, failure, inconclusive results, missing launches, duplicates, mixed builds, invalid rows and schedule errors. The commit at which the owner accepts this ADR identifies the pre-registered analysis. None of this may be changed in response to observed results. Any later change needs a new ADR that states which results had been seen at the time, and the analysis under the original rules is still reported alongside.
+The executable form is `experiments/V-001/analysis/analyze.py`, tested on synthetic data covering:
+- success, failure and inconclusive results;
+- missing launches, duplicates, mixed builds, invalid rows and schedule errors;
+- inconsistent accounting fields, invalid numeric values and inconsistent seeds;
+- intervals crossing or lying above 0.90.
+
+Formal runs follow `experiments/V-001/run_formal.py` and `experiments/V-001/results/CHECKLIST.md` (revision 3, owner safeguard 6). The runner refuses to measure unless this ADR's status is Accepted and an owner authorization note is given. The commit at which the owner accepts this ADR identifies the pre-registered analysis. None of this may be changed in response to observed results. Any later change needs a new ADR that states which results had been seen at the time, and the analysis under the original rules is still reported alongside.
 
 ## Alternatives considered
 
@@ -199,9 +223,9 @@ The executable form is `experiments/V-001/analysis/analyze.py`, tested on synthe
 
 ## Open questions for the owner
 
-1. Accept this revision as a whole, in particular:
-   - the paired circular block bootstrap with run length 6 (section 6);
-   - Bonferroni over the two kernels for rule 7.1, with the historical rule kept at 95 % and also required (section 7);
-   - the launch-major configuration order and the launch rotation (section 5).
-2. Approve the proposed correctness-only CI step for Valgrind (section 3.6)?
-3. The falsified/inconclusive split (agent proposal since ADR-0002): confirm or change.
+1. Final acceptance of this ADR (revision 3) and authorization of the formal run. Revision 3 adds:
+   - the accounting re-checks and the seed rule (section 7.5);
+   - the separate statistical interpretation (section 7.5);
+   - the Valgrind CI step (section 3.6);
+   - the formal runner and checklist (section 9).
+2. The falsified/inconclusive gate labels (agent proposal since ADR-0002): keep them as they are, now with the statistical interpretation reported alongside, or rename them?

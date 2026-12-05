@@ -77,3 +77,9 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
   - Analysis script: 26 synthetic-data tests. The pre-registered 10,000-resample analysis of a synthetic dataset took 4.5 s.
 - Raw results: none. `time` ran only in tests and smoke runs (small shapes, discarded). **Formal benchmarking is on hold until the owner accepts ADR-0003.**
 
+## 2026-12-05 — V-004 revision 3: analysis safeguards, Valgrind CI, formal runner prepared (**no measurements**)
+
+- No timing data. The changes concern the analysis, CI and the runner only; kernel code, numeric contract and thresholds are unchanged.
+- `analyze.py` now refuses rows whose accounting fields do not match the independent formulas or their stated reasons, any timing seed other than 1, and invalid numerics. It reports `gate` and `statistical_interpretation` separately. All of this was checked on synthetic data only.
+- `run_formal.py --dry-run` on the 2026-12-05 container (2 vCPU, about 7.9 GB available, load about 0.2): every environment check passed except "ADR-0003 accepted" (status Proposed) and "git tree clean" (uncommitted edits at the time). A formal invocation was refused (exit 2) and created no evidence directory.
+

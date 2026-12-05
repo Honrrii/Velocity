@@ -27,6 +27,12 @@
     - `check.py` covers all versions; `tests/test_v004_aplus_b.py` (17 tests); 14 mutation checks caught.
     - **Remaining V-004 slices:** (2) the bootstrap statistics script with tests on synthetic data; (3) after ADR-0003 is accepted, the first within-session timing run with the full evidence layout. Not complete until merged and verified.
   - *Revision 2026-12-04 (agent, applying the owner's PR #4 review, items 1–8):* the pre-check validates every call; ADR-0003 revision 2 adds the paired, launch-stratified circular block bootstrap, Bonferroni over two kernels (historical rule kept and required), the carry-over-balanced schedule with launch rotation and launch-major order, the uncounted variant, and Valgrind validation. The correctness-only binary `v001_check` holds the poisoning, and `experiments/V-001/analysis/analyze.py` is tested on synthetic data. **Slice (2) is done.** Remaining: slice (3), the formal run, only after the owner accepts ADR-0003. Not complete until merged and verified.
+  - *Revision 2026-12-05 (agent, applying the owner's review of PR #4 revision 2):*
+    - the methodology was approved in principle;
+    - `analyze.py` re-checks raw accounting against independent formulas, enforces input seed 1, and reports the gate classification and the statistical interpretation separately;
+    - CI installs Valgrind, cannot skip its test, and runs a full memcheck job (owner-approved);
+    - `run_formal.py` and `results/CHECKLIST.md` are prepared, not executed; the runner refuses until ADR-0003 is Accepted and an authorization note is given.
+    - Slice (3) waits for the owner's final authorization.
 - [ ] **V-005 (P1):** Add an equivalent Rust baseline. **Acceptance:** output compatibility under documented numerical rules, reproducible optimized build and test commands.
 
 ## Phase 1 — Compiler feasibility
@@ -46,7 +52,7 @@
 ## Found during runs (unprioritised; owner to triage)
 
 - *(2026-12-04, V-004)* **A++** (A+ with temporaries reused across calls, removing allocation and page-fault cost): deferred by the owner as a future supplementary experiment, outside the RQ1 gate. The "uncounted" variant is implemented in PR #4 (supplementary only).
-- *(2026-12-04, V-004 review item 5)* Proposed for the owner: a correctness-only CI step `sudo apt-get install -y valgrind` plus `experiments/V-001/harness/memcheck.sh` on the primary g++ and clang++ `v001_harness` builds (about 1 minute each). MSan would need a runtime and an MSan-instrumented C++ standard library; not proposed.
+- *(2026-12-04, V-004 review item 5; **done 2026-12-05**, approved by the owner)* Correctness-only CI step: `valgrind` installed; `memcheck.sh` on the primary g++ and clang++ `v001_harness` builds. MSan would need a runtime and an MSan-instrumented C++ standard library; not proposed.
 - *(2026-12-04, V-004)* Code-alignment sensitivity between the three kernel translation units is unmitigated beyond using two compilers. A later check could re-run with `-falign-functions=64` or a link-order permutation, reported only.
 - *(2026-12-04, V-003 review item 8; **taken up in V-004 as A+**, approved in principle by the owner; see ADR-0003)* Evaluate a **stronger C++ control** for RQ1: version A's full-image plan (same stages, same row helpers, same operation order), but without redundant initialization where legal. For example, allocate temporaries default-initialized (`std::unique_ptr<float[]>(new float[n])`, or an allocator whose `construct` default-initializes) instead of `std::vector`'s zero-fill, since every element is written before it is read; optionally also measure with the temporary reused across calls to separate page-fault cost. Purpose: so that a B-over-A speedup can be split into the part due to the smaller temporary (locality) and the part due to avoided zero-filling, allocation and page faults. Version A stays unchanged as the idiomatic baseline. Needs an owner decision on whether the control joins the RQ1 gate or is reported only (scoring changes need an ADR). Until then, no speedup may be attributed solely to memory planning.
 - *(2026-12-04, V-003)* ~~`.gitignore` ignores every `results/` directory~~ Resolved in PR #3 per the owner's review: `experiments/V-001/results/` is tracked (layout in its README); other `results/` directories stay ignored.

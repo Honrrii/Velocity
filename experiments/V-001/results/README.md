@@ -12,7 +12,10 @@ One subdirectory per run session, named `<YYYY-MM-DD>-<short-label>/`, containin
 | `commands.txt` | the exact build, check and timing commands, in order |
 | `check.txt` | `check.py` output on `v001_check` and on `v001_harness` for each build used, run in the same session before timing |
 | `memcheck.txt` | `memcheck.sh` output on each primary `v001_harness` used |
-| `report.json` | `../analysis/analyze.py raw.csv --out report.json`, at the pre-registered settings (`preregistered: true`) |
+| `report.json` | `../analysis/analyze.py raw.csv --out report.json`, at the pre-registered settings (`preregistered: true`); gate outcome and statistical interpretation |
+| `env-during.txt`, `analysis.txt`, `MANIFEST.sha256` | load and frequency after each launch pass; analysis console output; SHA-256 of every evidence file |
+
+Runner: `python experiments/V-001/run_formal.py --label <label> --dry-run` shows the environment checks and the exact command plan. A formal run needs ADR-0003 Accepted and `--authorize "<owner note>"`. Operator checklist: [`CHECKLIST.md`](CHECKLIST.md).
 
 Run order (ADR-0003 section 5, pre-registered): **launch-major**. Run launch 0 for every configuration (kernel × shape × compiler, in one fixed order), then launch 1 for all, then launch 2. Each launch uses `--launch L`, which also rotates the block schedule.
 

@@ -34,7 +34,11 @@ def config_rows(kernel, h, w, compiler, base, noise=0.01, seed=0, block_sd=0.0, 
     """
     rng = random.Random(f'{seed}:{kernel}:{h}:{compiler}:{variant}')
     seqs = an.order_sequences(3)
+    radius = 2 if kernel == 'k1' else -1
     rows = []
+
+    def measured(v):  # uncounted builds measure nothing (harness writes "na")
+        return 'na' if variant == 'uncounted' else str(v)
     for launch in an.LAUNCHES:
         b_base = (launch_base or {}).get(launch, base)
         for b in range(an.WARMUP_BLOCKS + an.TIMED_CALLS):
@@ -45,13 +49,17 @@ def config_rows(kernel, h, w, compiler, base, noise=0.01, seed=0, block_sd=0.0, 
                 warm = b < an.WARMUP_BLOCKS
                 rows.append({
                     'schema': an.SCHEMA, 'kernel': kernel, 'version': v, 'H': str(h), 'W': str(w),
-                    'radius': '2' if kernel == 'k1' else '-1', 'seed': '1', 'input': 'splitmix64',
+                    'radius': str(radius), 'seed': '1', 'input': 'splitmix64',
                     'compiler': compiler, 'build_variant': variant,
                     'build_id': build_id or (COMPILERS[compiler] if variant == 'primary' else 'ffffffffffffff00'),
                     'launch': str(launch), 'phase': 'warmup' if warm else 'timed',
                     'call': str(b if warm else b - an.WARMUP_BLOCKS), 'block': str(b), 'position': str(pos),
-                    'seconds': f'{secs:.9e}', 'minflt': '0', 'peak_temp_bytes': '0', 'expected_peak_temp_bytes': '0',
-                    'live_temp_bytes_after': '0', 'temp_allocations': '1', 'expected_temp_allocations': '1',
+                    'seconds': f'{secs:.9e}', 'minflt': '0',
+                    'peak_temp_bytes': measured(an.expected_peak_bytes(kernel, v, h, w, radius)),
+                    'expected_peak_temp_bytes': str(an.expected_peak_bytes(kernel, v, h, w, radius)),
+                    'live_temp_bytes_after': measured(0),
+                    'temp_allocations': measured(an.expected_allocations(kernel, v)),
+                    'expected_temp_allocations': str(an.expected_allocations(kernel, v)),
                     'valid': '1', 'invalid_reason': ''})
     return rows
 
@@ -137,6 +145,7 @@ class OutcomeTests(unittest.TestCase):
         rows = dataset(SUCCESS, noise=0.01)
         rows[100]['valid'] = '0'
         rows[100]['invalid_reason'] = 'peak_mismatch'
+        rows[100]['peak_temp_bytes'] = str(int(rows[100]['expected_peak_temp_bytes']) + 4)  # consistent with the reason
         code, rep, _ = run(rows)
         self.assertEqual((code, rep['outcome']), (0, 'invalid'))
 
@@ -144,8 +153,6 @@ class OutcomeTests(unittest.TestCase):
         base = dataset(NULL, noise=0.005)
         extra = config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='native')
         extra += config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='uncounted')
-        for r in extra[len(extra) // 2:]:
-            r['peak_temp_bytes'] = r['live_temp_bytes_after'] = r['temp_allocations'] = 'na'
         code, rep, _ = run(base + extra)
         self.assertEqual((code, rep['outcome']), (0, 'falsified'))
         self.assertEqual(len(rep['supplementary']), 2)
@@ -273,6 +280,158 @@ class MethodTests(unittest.TestCase):
         self.assertIn('return {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}, {1, 0, 2}, {0, 2, 1}};', src)
         self.assertEqual(an.order_sequences(3), [(0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (1, 0, 2), (0, 2, 1)])
         self.assertIn('seqs[(b + o.launch) % seqs.size()]', src)
+
+
+def pick(rows, **match):
+    """Index of the first row whose fields equal match (string values)."""
+    return next(i for i, r in enumerate(rows) if all(r[k] == v for k, v in match.items()))
+
+
+class AccountingValidationTests(unittest.TestCase):
+    """Owner review of PR #4 revision 2, items 1, 2 and 5: raw fields are re-checked, not trusted."""
+
+    def assertRefused(self, rows, fragment):
+        code, rep, err = run(rows)
+        self.assertEqual(code, 2, err)
+        self.assertTrue(any(fragment in p for p in rep['problems']), rep['problems'][:5])
+
+    def test_formulas_match_reference_oracle(self):
+        ref_spec = importlib.util.spec_from_file_location('v001_ref', ROOT / 'experiments' / 'V-001' / 'reference.py')
+        ref = importlib.util.module_from_spec(ref_spec)
+        ref_spec.loader.exec_module(ref)
+        for h, w in ((3, 3), (9, 40), (256, 256), (2048, 2048), (8192, 8192), (1999, 3001)):
+            for v in an.VERSIONS:
+                plan = 'B' if v == 'B' else 'A'
+                self.assertEqual(an.expected_peak_bytes('k2', v, h, w, -1), ref.k2_peak_temp_bytes(plan, h, w))
+                for r in range(0, (min(h, w) - 1) // 2 + 1, max(1, min(h, w) // 7)):
+                    self.assertEqual(an.expected_peak_bytes('k1', v, h, w, r), ref.k1_peak_temp_bytes(plan, h, w, r))
+
+    def test_valid_row_with_peak_mismatch(self):
+        rows = dataset(SUCCESS)
+        i = pick(rows, version='B', kernel='k1')
+        rows[i]['peak_temp_bytes'] = str(int(rows[i]['peak_temp_bytes']) + 4)
+        self.assertRefused(rows, 'accounting fields imply')
+
+    def test_valid_row_with_live_bytes(self):
+        rows = dataset(SUCCESS)
+        rows[pick(rows, version='A+')]['live_temp_bytes_after'] = '16'
+        self.assertRefused(rows, "imply ['temp_leak']")
+
+    def test_valid_row_with_wrong_allocation_count(self):
+        rows = dataset(SUCCESS)
+        rows[pick(rows, version='A', kernel='k2')]['temp_allocations'] = '2'
+        self.assertRefused(rows, "imply ['alloc_count_mismatch']")
+
+    def test_expected_fields_must_match_the_formulas(self):
+        rows = dataset(SUCCESS)
+        i = pick(rows, version='A', kernel='k1')
+        rows[i]['expected_peak_temp_bytes'] = rows[i]['peak_temp_bytes'] = '1000'  # self-consistent but wrong
+        self.assertRefused(rows, 'is not the analytic')
+        rows = dataset(SUCCESS)
+        i = pick(rows, version='B', kernel='k2')
+        rows[i]['expected_temp_allocations'] = rows[i]['temp_allocations'] = '3'
+        self.assertRefused(rows, 'expected_temp_allocations 3 is not 1')
+
+    def test_valid_flag_and_reason_must_agree(self):
+        rows = dataset(SUCCESS)
+        rows[10]['valid'] = '0'  # no reason given
+        self.assertRefused(rows, 'inconsistent with invalid_reason')
+        rows = dataset(SUCCESS)
+        rows[10]['invalid_reason'] = 'temp_leak'  # valid=1 with a reason, fields clean
+        self.assertRefused(rows, 'inconsistent with invalid_reason')
+        rows = dataset(SUCCESS)
+        rows[10]['valid'], rows[10]['invalid_reason'] = '0', 'temp_leak'  # reason not backed by the fields
+        self.assertRefused(rows, 'accounting fields imply no problem')
+        rows = dataset(SUCCESS)
+        rows[10]['valid'], rows[10]['invalid_reason'] = '0', 'cosmic_ray'
+        self.assertRefused(rows, 'known reasons')
+
+    def test_output_mismatch_must_cover_the_whole_launch(self):
+        rows = dataset(SUCCESS)
+        rows[0]['valid'], rows[0]['invalid_reason'] = '0', 'output_mismatch'
+        self.assertRefused(rows, 'output_mismatch on some rows but not all')
+        rows = dataset(SUCCESS)
+        for r in rows:
+            if r['kernel'] == 'k1' and r['H'] == '2048' and r['compiler'] == 'gcc 13.3.0' and r['launch'] == '1':
+                r['valid'], r['invalid_reason'] = '0', 'output_mismatch'
+        code, rep, _ = run(rows)
+        self.assertEqual((code, rep['outcome']), (0, 'invalid'))
+
+    def test_uncounted_rows_must_carry_na(self):
+        extra = config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='uncounted')
+        extra[0]['peak_temp_bytes'] = '40880'
+        self.assertRefused(dataset(SUCCESS) + extra, 'must write na')
+        extra = config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='uncounted')
+        extra[0]['valid'], extra[0]['invalid_reason'] = '0', 'peak_mismatch'
+        self.assertRefused(dataset(SUCCESS) + extra, 'uncounted build cannot report')
+
+    def test_counted_rows_cannot_carry_na(self):
+        rows = dataset(SUCCESS)
+        rows[3]['temp_allocations'] = 'na'
+        self.assertRefused(rows, 'is not an integer')
+
+    def test_invalid_numeric_values(self):
+        cases = [('seconds', 'nan', 'positive and finite'), ('seconds', 'inf', 'positive and finite'),
+                 ('seconds', '-1e-3', 'positive and finite'), ('seconds', 'fast', 'not a number'),
+                 ('minflt', '-1', 'below 0'), ('minflt', '3.5', 'not an integer'), ('H', '2048.0', 'not an integer'),
+                 ('block', '', 'not an integer'), ('valid', '2', 'valid must be 0 or 1'),
+                 ('radius', '5000', 'does not fit')]
+        for field, value, fragment in cases:
+            with self.subTest(field=field, value=value):
+                rows = dataset(SUCCESS)
+                rows[pick(rows, kernel='k1')][field] = value
+                self.assertRefused(rows, fragment)
+
+    def test_seed_must_be_the_preregistered_seed_everywhere(self):
+        rows = dataset(SUCCESS)
+        for r in rows:
+            r['seed'] = '2'  # consistent, but not the pre-registered timing seed
+        self.assertRefused(rows, 'not the pre-registered timing seed 1')
+        rows = dataset(SUCCESS)
+        for r in rows:
+            if r['compiler'].startswith('clang'):
+                r['seed'] = '7'  # one compiler on another input
+        self.assertRefused(rows, 'pre-registered timing seed')
+
+
+class InterpretationTests(unittest.TestCase):
+    """Owner review of PR #4 revision 2, item 3: gate classification and statistical reading are separate."""
+
+    def test_narrow_interval_crossing_threshold_is_not_evidence_of_absence(self):
+        # Ratio about 0.90 with little noise: narrow intervals that contain 0.90.
+        code, rep, _ = run(dataset({'A': 1.0, 'A+': 1.0, 'B': 0.90}, noise=0.003))
+        self.assertEqual(code, 0)
+        self.assertEqual((rep['outcome'], rep['gate']), ('falsified', 'not met'))  # historical classification kept
+        self.assertEqual(rep['statistical_interpretation'], 'undetermined')
+        self.assertLessEqual(max(k['widest_interval'] for k in rep['kernels'].values()), an.MAX_WIDTH)
+        positions = {c['comparisons']['B/A']['interval_position'] for c in rep['configs'].values()}
+        self.assertIn('straddles', positions)
+
+    def test_interval_wholly_above_threshold_excludes_the_improvement(self):
+        code, rep, _ = run(dataset({'A': 1.0, 'A+': 1.0, 'B': 0.97}, noise=0.003))
+        self.assertEqual((rep['outcome'], rep['statistical_interpretation']), ('falsified', 'improvement excluded'))
+        self.assertTrue(all(k['statistical_interpretation'] == 'improvement excluded' for k in rep['kernels'].values()))
+
+    def test_one_kernel_undetermined_keeps_overall_undetermined(self):
+        code, rep, _ = run(dataset({'A': 1.0, 'A+': 1.0, 'B': 0.97}, {'A': 1.0, 'A+': 1.0, 'B': 0.90}, noise=0.003))
+        self.assertEqual(rep['kernels']['k1']['statistical_interpretation'], 'improvement excluded')
+        self.assertEqual(rep['kernels']['k2']['statistical_interpretation'], 'undetermined')
+        self.assertEqual(rep['statistical_interpretation'], 'undetermined')
+
+    def test_success_and_invalid_readings(self):
+        _, rep, _ = run(dataset(SUCCESS))
+        self.assertEqual((rep['gate'], rep['statistical_interpretation']), ('met', 'improvement supported'))
+        rows = dataset(SUCCESS)
+        rows[7]['valid'], rows[7]['invalid_reason'] = '0', 'alloc_count_mismatch'
+        rows[7]['temp_allocations'] = str(int(rows[7]['expected_temp_allocations']) + 1)
+        _, rep, _ = run(rows)
+        self.assertEqual((rep['outcome'], rep['gate'], rep['statistical_interpretation']),
+                         ('invalid', 'no conclusion', 'no conclusion (invalid data)'))
+
+    def test_interval_position(self):
+        self.assertEqual(an.position((0.80, 0.90)), 'meets')
+        self.assertEqual(an.position((0.9001, 0.95)), 'excludes')
+        self.assertEqual(an.position((0.89, 0.91)), 'straddles')
 
 
 def rows_with_where(rows):
