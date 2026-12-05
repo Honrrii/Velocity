@@ -11,6 +11,7 @@ import contextlib
 import csv
 import importlib.util
 import io
+import math
 import random
 import tempfile
 import unittest
@@ -64,11 +65,16 @@ def config_rows(kernel, h, w, compiler, base, noise=0.01, seed=0, block_sd=0.0, 
     return rows
 
 
-def dataset(base_k1, base_k2=None, **kw):
-    rows = []
-    for kernel, h, w, compiler in GATE:
-        rows += config_rows(kernel, h, w, compiler, base_k1 if kernel == 'k1' else (base_k2 or base_k1), **kw)
-    return rows
+def launch_major(per_config):
+    """Order rows as the formal runner writes them: launch 0 for every configuration, then 1, then 2."""
+    return [r for launch in an.LAUNCHES for rows in per_config for r in rows if r['launch'] == str(launch)]
+
+
+def dataset(base_k1, base_k2=None, extra=(), **kw):
+    """The eight gate configurations (plus any extra per-configuration row lists), in launch-major order."""
+    per_config = [config_rows(kernel, h, w, compiler, base_k1 if kernel == 'k1' else (base_k2 or base_k1), **kw)
+                  for kernel, h, w, compiler in GATE]
+    return launch_major(per_config + list(extra))
 
 
 def write(rows, d, name='raw.csv'):
@@ -150,10 +156,9 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual((code, rep['outcome']), (0, 'invalid'))
 
     def test_supplementary_rows_do_not_enter_the_gate(self):
-        base = dataset(NULL, noise=0.005)
-        extra = config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='native')
-        extra += config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='uncounted')
-        code, rep, _ = run(base + extra)
+        extra = [config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='native'),
+                 config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='uncounted')]
+        code, rep, _ = run(dataset(NULL, noise=0.005, extra=extra))
         self.assertEqual((code, rep['outcome']), (0, 'falsified'))
         self.assertEqual(len(rep['supplementary']), 2)
         self.assertEqual(len(rep['configs']), 8)
@@ -432,6 +437,156 @@ class InterpretationTests(unittest.TestCase):
         self.assertEqual(an.position((0.80, 0.90)), 'meets')
         self.assertEqual(an.position((0.9001, 0.95)), 'excludes')
         self.assertEqual(an.position((0.89, 0.91)), 'straddles')
+
+
+class ReviewFindingsTests(unittest.TestCase):
+    """Regression tests for the review of PR #4 revision 3 (findings 1-5): malformed input must not succeed."""
+
+    def assertRefused(self, rows, fragment):
+        code, rep, err = run(rows)
+        self.assertEqual(code, 2, err)
+        self.assertTrue(any(fragment in p for p in rep['problems']), rep['problems'][:5])
+
+    # Finding 1: build metadata
+    def test_blank_build_id_and_bad_compiler_label_are_refused(self):
+        rows = dataset(SUCCESS)
+        for r in rows:
+            if r['compiler'].startswith('clang'):
+                r['build_id'], r['compiler'] = '', 'clang 18.not-a-version'
+        code, rep, _ = run(rows)
+        self.assertEqual(code, 2)
+        self.assertTrue(any('build_id' in p for p in rep['problems']))
+        self.assertTrue(any('compiler label' in p for p in rep['problems']))
+
+    def test_build_id_format(self):
+        for bad in ('', 'C1A2B3C4D5E6F708', 'c1a2b3c4d5e6f70', 'c1a2b3c4d5e6f7080', 'g1a2b3c4d5e6f708', ' c1a2b3c4d5e6f70'):
+            with self.subTest(build_id=bad):
+                rows = dataset(SUCCESS)
+                for r in rows:
+                    if r['compiler'].startswith('clang'):
+                        r['build_id'] = bad
+                self.assertRefused(rows, 'is not 16 lowercase hexadecimal digits')
+
+    def test_compiler_label_format(self):
+        for bad in ('clang 18.1', 'clang 18.1.3x', 'Clang 18.1.3', 'clang  18.1.3', 'icx 18.1.3', 'clang 18.1.3 '):
+            with self.subTest(label=bad):
+                rows = dataset(SUCCESS)
+                for r in rows:
+                    if r['compiler'].startswith('clang'):
+                        r['compiler'] = bad
+                self.assertRefused(rows, 'compiler label')
+
+    def test_gate_matches_major_version_not_text_prefix(self):
+        for label in ('clang 19.1.0', 'clang 180.1.0', 'gcc 18.1.3'):
+            with self.subTest(label=label):
+                rows = dataset(SUCCESS)
+                for r in rows:
+                    if r['compiler'].startswith('clang'):
+                        r['compiler'] = label
+                self.assertRefused(rows, 'missing gate configuration: k1 2048x2048 clang 18.x primary')
+
+    # Finding 2: recorded order
+    def test_reversed_csv_is_refused(self):
+        self.assertRefused(list(reversed(dataset(SUCCESS))), '(order)')
+
+    def test_configuration_major_order_is_refused(self):
+        rows = sorted(dataset(SUCCESS), key=lambda r: (r['kernel'], r['H'], r['compiler']))  # stable: launches kept
+        self.assertRefused(rows, 'launch-major order')
+
+    def test_interleaved_runs_are_refused(self):
+        rows = dataset(SUCCESS)
+        rows[10], rows[100] = rows[100], rows[10]  # rows of two runs swapped
+        self.assertRefused(rows, '(order)')
+
+    def test_rows_out_of_order_within_a_run_are_refused(self):
+        rows = dataset(SUCCESS)
+        rows[30], rows[31] = rows[31], rows[30]  # still a valid schedule after sorting, but not as written
+        self.assertRefused(rows, 'as written (order)')
+
+    def test_configuration_order_must_be_the_same_in_every_launch_pass(self):
+        per_config = [config_rows(kernel, h, w, compiler, SUCCESS) for kernel, h, w, compiler in GATE]
+        rows = [r for launch in an.LAUNCHES
+                for rs in (per_config if launch != 2 else list(reversed(per_config)))
+                for r in rs if r['launch'] == str(launch)]
+        self.assertRefused(rows, 'configuration order differs between launch passes')
+
+    def test_analysis_takes_exactly_one_csv(self):
+        rows = dataset(SUCCESS)
+        with tempfile.TemporaryDirectory() as d:
+            first = write(rows[:len(rows) // 2], d, 'a.csv')
+            second = write(rows[len(rows) // 2:], d, 'b.csv')
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = an.main([str(first), str(second), '--resamples', str(RESAMPLES)])
+        self.assertEqual(code, 2)
+        self.assertIn('exactly one session CSV', err.getvalue())
+
+    # Finding 3: invalid runs are not scored
+    def test_invalid_gate_is_not_scored(self):
+        rows = dataset(SUCCESS)
+        i = pick(rows, kernel='k1', version='B')
+        rows[i]['valid'], rows[i]['invalid_reason'], rows[i]['live_temp_bytes_after'] = '0', 'temp_leak', '16'
+        code, rep, _ = run(rows)
+        self.assertEqual(code, 0)
+        self.assertEqual((rep['outcome'], rep['gate'], rep['historical_rule_outcome'], rep['statistical_interpretation']),
+                         ('invalid', 'no conclusion', 'no conclusion', 'no conclusion (invalid data)'))
+        for c in rep['configs'].values():
+            self.assertNotIn('comparisons', c)
+            self.assertNotIn('historical', c)
+        self.assertEqual(sum(c['invalid_rows'] for c in rep['configs'].values()), 1)
+        self.assertEqual(sum(c['invalid_reasons'].get('temp_leak', 0) for c in rep['configs'].values()), 1)
+        for k in rep['kernels'].values():
+            self.assertNotIn('pass', k)
+            self.assertNotIn('historical_pass', k)
+
+    def test_invalid_supplementary_run_gets_diagnostics_only(self):
+        extra = config_rows('k1', 2048, 2048, 'gcc 13.3.0', SUCCESS, variant='native')
+        extra[5]['valid'], extra[5]['invalid_reason'] = '0', 'temp_leak'
+        extra[5]['live_temp_bytes_after'] = '16'
+        code, rep, _ = run(dataset(SUCCESS, extra=[extra]))
+        self.assertEqual((code, rep['outcome']), (0, 'success'))
+        entry = next(iter(rep['supplementary'].values()))
+        self.assertFalse(entry['valid'])
+        self.assertNotIn('rho', entry)
+
+    # Finding 4: numerical safety
+    def test_huge_finite_times_do_not_overflow_the_median(self):
+        code, rep, _ = run(dataset({'A': 9.1e307, 'A+': 9.1e307, 'B': 8.9e307}, noise=0.001))
+        self.assertEqual(code, 0)
+        self.assertNotEqual(rep['outcome'], 'success')
+        for c in rep['configs'].values():
+            self.assertAlmostEqual(c['comparisons']['B/A']['rho'], 8.9 / 9.1, delta=0.01)
+        self.assertEqual(an.median([1.7e308, 1.7e308]), 1.7e308)
+        self.assertEqual(an.median([1.0, 3.0, 2.0, 4.0]), 2.5)
+
+    def test_nonfinite_derived_ratio_is_refused(self):
+        # Finite inputs whose ratio overflows: B near 1e308 s, A clamped to 1e-6 s by the generator.
+        self.assertRefused(dataset({'A': 1e-9, 'A+': 1e-9, 'B': 1e308}, noise=0.001), 'not finite and positive')
+        for num, den in ((1e-300, 1e300), (1e308, 1e-308), (1.0, 0.0), (math.nan, 1.0)):
+            with self.subTest(num=num, den=den):
+                with self.assertRaises(an.Refused):
+                    an.checked_ratio(num, den, 'test')
+        self.assertEqual(an.checked_ratio(8.9e307, 9.1e307, 'test'), 8.9e307 / 9.1e307)
+
+    # Finding 5: strict CSV
+    def test_malformed_quoting_is_refused_with_file_and_line(self):
+        rows = dataset(SUCCESS)
+        with tempfile.TemporaryDirectory() as d:
+            path = write(rows, d)
+            path.write_text(path.read_text().replace('clang 18.1.3', '"clang "18.1.3', 1))
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = an.main([str(path), '--resamples', str(RESAMPLES)])
+        self.assertEqual(code, 2)
+        self.assertRegex(err.getvalue(), r'raw\.csv:\d+: malformed CSV')
+
+    def test_non_ascii_bytes_are_refused(self):
+        rows = dataset(SUCCESS)
+        with tempfile.TemporaryDirectory() as d:
+            path = write(rows, d)
+            path.write_bytes(path.read_bytes().replace(b'gcc 13.3.0', b'gcc 13.3.\xc2\xb0', 1))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(an.main([str(path), '--resamples', str(RESAMPLES)]), 2)
 
 
 def rows_with_where(rows):

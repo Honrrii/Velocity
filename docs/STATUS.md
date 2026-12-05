@@ -66,13 +66,30 @@ Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 aft
 
 ## Last agent run
 
+- 2026-12-05, Claude Code session (review of PR #4 revision 3: five ways malformed input could still reach `success`; no benchmarks, no V-005, ADR-0003 left Proposed).
+  - All five reproduced first:
+    1. blank build ids with a "clang 18.not-a-version" label gave `success`;
+    2. a reversed CSV gave `success`;
+    3. one consistent `temp_leak` row gave `invalid` but historical `pass`;
+    4. times near 9e307 overflowed the median and gave `success`;
+    5. a malformed quoted field was accepted.
+  - Fixes in `analyze.py`:
+    - build id and compiler label formats are checked, and gate compilers matched by parsed major version;
+    - the row order is verified as written, with exactly one CSV;
+    - invalid gate data is not scored at all;
+    - medians use an overflow-safe midpoint, and every ratio must be finite and positive;
+    - CSV parsing is strict.
+  - After the fixes: 1, 2 and 5 are refused; 3 reports *no conclusion* everywhere; 4 gives ρ ≈ 0.978, so the gate is not met.
+  - Tests: `V001_REQUIRE_VALGRIND=1 python -m unittest discover -s tests` → 162 tests, all passed (16 new regression tests). The synthetic generator now writes launch-major order, as the runner does, and one harness integration test was reordered to match.
+  - Kernel code, numeric contract, thresholds and historical rules unchanged.
+
+## Earlier agent runs
+
 - 2026-12-05, Claude Code session (owner review of PR #4 revision 2, safeguards 1–6; no benchmarks, no V-005, ADR-0003 left Proposed).
   - Tests: `python -m unittest discover -s tests -v` → 146 tests, all passed (about 2 min); with `V001_REQUIRE_VALGRIND=1`, as in CI, none skipped. Added 16 analysis tests (accounting, numerics, seeds, interpretation), 10 runner tests and 1 workflow test; extended 2 harness tests. Every earlier synthetic test passes unchanged, except that its data now carry formula-consistent accounting fields, and the one invalid-row case now also sets a peak that matches its stated reason.
   - CI now installs Valgrind (an approved correctness-only dependency) and runs a full memcheck job; the Valgrind test cannot skip there.
   - Formal runner dry run on this host: all environment checks pass except "ADR-0003 accepted" and (while editing) "git tree clean"; a formal run is refused (exit 2) and nothing is written. **No measurement was taken.**
   - Kernel code, numeric contract, thresholds and historical rules unchanged.
-
-## Earlier agent runs
 
 - 2026-12-04, Claude Code session (owner review of PR #4, items 1–8; no benchmarks, no V-005, ADR not accepted on the owner's behalf).
   - Tests: `python -m unittest discover -s tests -v` → 119 tests, all passed, none skipped locally (about 2 min). The 87 earlier tests had 2 V-003 tests adapted: one for the new command count; one so that its mutations fail from the second call, because a failure in the pre-check now aborts the run. Added: 6 regression tests in `tests/test_v004_aplus_b.py` and 26 in `tests/test_v004_analysis.py`.

@@ -137,6 +137,13 @@ Added by this ADR, approved in principle by the owner as rule 7.1:
      - minor faults must be non-negative integers; times must be positive and finite; the radius must fit the shape.
 
      Any inconsistency refuses the input. A consistent `valid=0` row makes the outcome *invalid*.
+   - **Input hardening** (after the review of revision 3). The input is refused when:
+     - the CSV is malformed (strict parsing, e.g. stray quotes; reported with file and line) or not ASCII;
+     - a build id is not 16 lowercase hexadecimal digits, or a compiler label is not `clang X.Y.Z` or `gcc X.Y.Z`. Gate compilers are matched by parsed family and major version (clang 18, gcc 13), never by text prefix;
+     - the analysis is given more than one CSV: the formal analysis takes exactly the one session CSV;
+     - the rows are not in the order the harness and runner write them, checked on the file as read, before any regrouping: each configuration's launch must be one contiguous run in block and position order, launches must be launch-major (all launch 0, then 1, then 2), and every launch pass must list the configurations in the same order;
+     - a derived median ratio is not finite and positive. Medians use an overflow-safe midpoint.
+   - **Invalid runs are not scored.** If any gate configuration contains a `valid=0` row, the analysis computes no statistics at all: the gate outcome is *invalid*, and the historical rule and the statistical interpretation both report *no conclusion*. Only per-configuration diagnostics are reported (invalid row counts and reasons). An invalid supplementary run gets diagnostics only.
 6. **Also reported, never scored:** `ρ(A+/A)` with its intervals; any case where A+ is slower than A (lower bound > 1), flagged as a control anomaly; regressions; the historical-rule result on its own; S, N and other radii; native and uncounted builds.
 7. **Interpretation limits.** A B-over-A+ speedup is evidence that this hand-written memory plan helps on this host. It is not evidence that a compiler can find the plan; that is RQ2/RQ3. A speedup of B over A+ still includes B's fewer allocations and page faults, which are part of its memory plan, so it must not be described as purely cache locality.
 

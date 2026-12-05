@@ -22,6 +22,7 @@ Run order (ADR-0003 section 5, pre-registered): **launch-major**. Run launch 0 f
 Rules for analysis (V-004 and later; implemented in `../analysis/analyze.py`):
 
 - Only `build_variant` `primary` rows count for the RQ1 gate; `native` and `uncounted` rows are supplementary. The harness refuses to time `sanitize` builds and `v001_check`, and the analysis refuses sanitizer rows.
-- A run is **invalid** if any of its rows has `valid=0`, or if `check.txt` reports a failure. Invalid runs are kept for the record but excluded from every statistic.
+- A run is **invalid** if any of its rows has `valid=0`, or if `check.txt` reports a failure. Invalid runs are kept for the record but excluded from every statistic: if any gate configuration is invalid, `analyze.py` scores nothing and reports *no conclusion* for the gate, the historical rule and the statistical interpretation.
+- `raw.csv` must be the single session file, unedited, in the order the runner wrote it (launch-major). The analysis verifies that order and refuses split, reordered or malformed files.
 - Comparisons between versions (A, A+, B) use rows from one session only (cloud hardware varies between sessions).
 - **No formal RQ1 run before the owner accepts ADR-0003** (three-way comparison, 24 calls per version, scoring). Its thresholds are pre-registered and are not changed after results are seen.

@@ -51,6 +51,17 @@ Pre-registered method (ADR-0003 sections 5-7, revised 2026-12-04):
   the measured fields must imply exactly the row's invalid reasons (valid=1
   only with none); uncounted rows must carry "na"; every row must use the
   pre-registered input seed 1. Violations refuse the input.
+* Input hardening (review of PR #4 revision 3): the CSV is parsed strictly
+  (malformed quoting is refused with file and line); build ids must be 16
+  lowercase hex digits and compiler labels "clang X.Y.Z" or "gcc X.Y.Z", and
+  gate compilers are matched by parsed family and major version (clang 18,
+  gcc 13), not by text prefix; a formal analysis takes exactly one session
+  CSV, whose row order is verified as written (each configuration's launch is
+  one contiguous run in block/position order, launches in launch-major order,
+  the same configuration order in every launch pass); if any gate
+  configuration contains an invalid row, nothing is scored (outcome "invalid",
+  no historical conclusion, diagnostics only); medians use an overflow-safe
+  midpoint and every derived ratio must be finite and positive.
 * Reported separately from the gate: a statistical interpretation per kernel
   and overall ("improvement supported", "improvement excluded" when a decision
   interval lies wholly above 0.90, else "undetermined"). The gate label
@@ -63,7 +74,7 @@ import csv
 import json
 import math
 import random
-import statistics
+import re
 import sys
 from collections import defaultdict
 
@@ -82,10 +93,12 @@ RESAMPLES = 10_000
 SEED = 20261202  # bootstrap RNG seed
 PREREGISTERED_SEED = 1  # input seed for every timing row (PLAN.md section 2)
 KNOWN_REASONS = {'peak_mismatch', 'temp_leak', 'alloc_count_mismatch', 'output_mismatch'}
+BUILD_ID_RE = re.compile(r'[0-9a-f]{16}')
+COMPILER_RE = re.compile(r'(clang|gcc) (\d+)\.(\d+)\.(\d+)')  # the harness's compiler_id() format
+GATE_FAMILIES = (('clang', 18), ('gcc', 13))
 ALPHA = 0.05
 N_KERNELS = 2  # Bonferroni family for "K1 or K2" (ADR-0003 section 7)
 GATE_SHAPES = ((2048, 2048), (8192, 8192))
-GATE_COMPILERS = ('clang 18.', 'gcc 13.')
 GATE_K1_RADIUS = 2
 TIMING_VARIANTS = ('primary', 'native', 'uncounted')
 
@@ -127,21 +140,31 @@ class Refused(Exception):
 # --------------------------------------------------------------------------- loading and validation
 
 def load_rows(paths):
+    """Read raw CSV files strictly. Each row keeps its file and position in the file."""
     rows, problems = [], []
     for path in paths:
-        with open(path, newline='', encoding='ascii') as f:
-            reader = csv.reader(f)
-            header = next(reader, None)
-            if header != HEADER:
-                problems.append(f'{path}: header is not schema {SCHEMA}')
-                continue
-            for n, rec in enumerate(reader, start=2):
-                if len(rec) != len(HEADER):
-                    problems.append(f'{path}:{n}: {len(rec)} fields, expected {len(HEADER)}')
-                    continue
-                r = dict(zip(HEADER, rec))
-                r['_where'] = f'{path}:{n}'
-                rows.append(r)
+        try:
+            with open(path, newline='', encoding='ascii') as f:
+                reader = csv.reader(f, strict=True)
+                try:
+                    header = next(reader, None)
+                    if header != HEADER:
+                        problems.append(f'{path}: header is not schema {SCHEMA}')
+                        continue
+                    for seq, rec in enumerate(reader):
+                        n = reader.line_num
+                        if len(rec) != len(HEADER):
+                            problems.append(f'{path}:{n}: {len(rec)} fields, expected {len(HEADER)}')
+                            continue
+                        r = dict(zip(HEADER, rec))
+                        r['_where'], r['_file'], r['_seq'] = f'{path}:{n}', str(path), seq
+                        rows.append(r)
+                except csv.Error as e:
+                    problems.append(f'{path}:{reader.line_num}: malformed CSV ({e})')
+        except UnicodeDecodeError as e:
+            problems.append(f'{path}: not ASCII ({e.reason} at byte {e.start})')
+        except OSError as e:
+            problems.append(f'{path}: cannot read ({e.strerror})')
     if problems:
         raise Refused(problems)
     return rows
@@ -216,6 +239,10 @@ def check_row(r, problems):
         problems.append(f'{where}: seed {t["seed"]} is not the pre-registered timing seed {PREREGISTERED_SEED}')
     if r['build_variant'] not in TIMING_VARIANTS:
         problems.append(f'{where}: build variant {r["build_variant"]!r} may not produce timing evidence')
+    if not BUILD_ID_RE.fullmatch(r['build_id']):
+        problems.append(f'{where}: build_id {r["build_id"]!r} is not 16 lowercase hexadecimal digits')
+    if not COMPILER_RE.fullmatch(r['compiler']):
+        problems.append(f'{where}: compiler label {r["compiler"]!r} is not "clang X.Y.Z" or "gcc X.Y.Z"')
     if r['version'] not in VERSIONS:
         problems.append(f'{where}: unknown version {r["version"]!r}')
     if r['kernel'] not in ('k1', 'k2'):
@@ -282,6 +309,8 @@ def validate(rows):
     if problems:
         raise Refused(problems)
 
+    problems += check_row_order(typed)
+
     # One build identity per (compiler, variant).
     ids = defaultdict(set)
     for t in typed:
@@ -326,6 +355,50 @@ def validate(rows):
     return typed
 
 
+def check_row_order(typed):
+    """Verify the order in which rows were written, per file, before anything is regrouped.
+
+    The harness appends one (configuration, launch) run at a time, in block and
+    position order, and the formal runner makes launch passes 0, 1, 2 over the
+    same fixed configuration order (ADR-0003 section 5). So in each file:
+    every run is one contiguous segment, its i-th row is block i // 3 and
+    position i % 3, the segments' launches never decrease, and each launch
+    pass lists the configurations in the same order.
+    """
+    problems = []
+    by_file = defaultdict(list)
+    for t in typed:
+        by_file[t.get('_file', '')].append(t)
+    for path, rs in by_file.items():
+        rs = sorted(rs, key=lambda t: t.get('_seq', 0))
+        segments = []
+        for t in rs:
+            run = (config_key(t), t['launch'])
+            if segments and segments[-1][0] == run:
+                segments[-1][1].append(t)
+            else:
+                segments.append((run, [t]))
+        seen = set()
+        for run, seg in segments:
+            name = f'{key_str(run[0])} launch {run[1]}'
+            if run in seen:
+                problems.append(f'{path}: rows of {name} are not contiguous (order)')
+            seen.add(run)
+            for i, t in enumerate(seg):
+                if (t['block'], t['position']) != (i // len(VERSIONS), i % len(VERSIONS)):
+                    problems.append(f'{t["_where"]}: row {i} of {name} has block/position {t["block"]}/{t["position"]},'
+                                    f' expected {i // len(VERSIONS)}/{i % len(VERSIONS)} as written (order)')
+                    break
+        launches = [run[1] for run, _ in segments]
+        if launches != sorted(launches):
+            problems.append(f'{path}: launches are not in launch-major order (all launch 0, then 1, then 2) (order)')
+        passes = [[run[0] for run, _ in segments if run[1] == launch] for launch in LAUNCHES]
+        present = [p for p in passes if p]
+        if any(p != present[0] for p in present[1:]):
+            problems.append(f'{path}: the configuration order differs between launch passes (order)')
+    return problems
+
+
 def check_schedule(name, launch, rs):
     """The rows of one (configuration, launch) must follow the pre-registered schedule exactly."""
     problems = []
@@ -367,15 +440,34 @@ def timed_blocks(rs):
     return out
 
 
+def median(values):
+    """Median with an overflow-safe midpoint: lo + (hi - lo) / 2 never exceeds hi."""
+    v = sorted(values)
+    n = len(v)
+    if n == 0:
+        raise Refused(['median of no values'])
+    mid = n // 2
+    return v[mid] if n % 2 else v[mid - 1] + (v[mid] - v[mid - 1]) / 2
+
+
+def checked_ratio(num, den, what):
+    """A derived ratio, refused unless finite and positive (no overflow, underflow or division by zero)."""
+    r = num / den if den else math.inf
+    if not (math.isfinite(r) and r > 0):
+        raise Refused([f'{what}: derived ratio {num!r} / {den!r} is not finite and positive'])
+    return r
+
+
 def ratio(blocks_by_launch, x, y):
     xs = [blk[x] for launch in LAUNCHES for blk in blocks_by_launch[launch]]
     ys = [blk[y] for launch in LAUNCHES for blk in blocks_by_launch[launch]]
-    return statistics.median(xs) / statistics.median(ys)
+    return checked_ratio(median(xs), median(ys), f'rho({x}/{y})')
 
 
 def per_launch_ratios(blocks_by_launch, x, y):
-    return [statistics.median(blk[x] for blk in blocks_by_launch[launch])
-            / statistics.median(blk[y] for blk in blocks_by_launch[launch]) for launch in LAUNCHES]
+    return [checked_ratio(median([blk[x] for blk in blocks_by_launch[launch]]),
+                          median([blk[y] for blk in blocks_by_launch[launch]]), f'rho({x}/{y}) launch {launch}')
+            for launch in LAUNCHES]
 
 
 def paired_block_bootstrap(blocks_by_launch, pairs, resamples, rng, run_length=CYCLE):
@@ -403,9 +495,9 @@ def paired_block_bootstrap(blocks_by_launch, pairs, resamples, rng, run_length=C
                     for v in versions:
                         pooled[v].append(blk[v])
                     taken += 1
-        med = {v: statistics.median(pooled[v]) for v in versions}
+        med = {v: median(pooled[v]) for v in versions}
         for x, y in pairs:
-            dist[(x, y)].append(med[x] / med[y])
+            dist[(x, y)].append(checked_ratio(med[x], med[y], f'bootstrap rho({x}/{y})'))
     return {p: sorted(d) for p, d in dist.items()}
 
 
@@ -417,7 +509,7 @@ def unpaired_bootstrap(blocks_by_launch, x, y, resamples, rng):
         pooled = {x: [], y: []}
         for (v, launch), vals in strata.items():
             pooled[v].extend(rng.choice(vals) for _ in range(len(vals)))
-        out.append(statistics.median(pooled[x]) / statistics.median(pooled[y]))
+        out.append(checked_ratio(median(pooled[x]), median(pooled[y]), f'historical bootstrap rho({x}/{y})'))
     return sorted(out)
 
 
@@ -437,8 +529,7 @@ def analyze_config(key, rs, resamples):
     q_lo, q_hi = decision_quantiles()
     pairs = [('B', 'A'), ('B', 'A+'), ('A+', 'A')]
     boot = paired_block_bootstrap(blocks, pairs, resamples, rng)
-    res = {'config': key_str(key), 'valid': all(t['valid'] == 1 for t in rs),
-           'invalid_rows': sum(1 for t in rs if t['valid'] != 1), 'comparisons': {}}
+    res = {'config': key_str(key), 'valid': True, 'invalid_rows': 0, 'comparisons': {}}
     for x, y in pairs:
         d = boot[(x, y)]
         launch_r = per_launch_ratios(blocks, x, y)
@@ -460,23 +551,42 @@ def analyze_config(key, rs, resamples):
     return res
 
 
+def compiler_family(label):
+    """("clang", 18) from "clang 18.1.3"; None for anything else (labels are validated earlier)."""
+    m = COMPILER_RE.fullmatch(label)
+    return (m.group(1), int(m.group(2))) if m else None
+
+
 def gate_keys(present_keys):
-    """The eight gate configurations, matched against the keys present (compiler by family prefix)."""
+    """The eight gate configurations, matched by parsed compiler family and major version."""
     found, missing = [], []
     for kernel in ('k1', 'k2'):
         radius = GATE_K1_RADIUS if kernel == 'k1' else -1
         for (h, w) in GATE_SHAPES:
-            for family in GATE_COMPILERS:
+            for family in GATE_FAMILIES:
                 m = [k for k in present_keys if k[0] == kernel and (k[1], k[2]) == (h, w) and k[3] == radius
-                     and k[4].startswith(family) and k[5] == 'primary']
+                     and compiler_family(k[4]) == family and k[5] == 'primary']
                 if len(m) == 1:
                     found.append(m[0])
                 else:
-                    missing.append(f'{kernel} {h}x{w} {family}* primary' + (' (ambiguous)' if m else ''))
+                    missing.append(f'{kernel} {h}x{w} {family[0]} {family[1]}.x primary' + (' (ambiguous)' if m else ''))
     return found, missing
 
 
+def diagnostics(key, rs):
+    """Validity summary of one configuration (no statistics)."""
+    bad = [t for t in rs if t['valid'] != 1]
+    reasons = defaultdict(int)
+    for t in bad:
+        for x in t['invalid_reason'].split(';'):
+            reasons[x] += 1
+    return {'config': key_str(key), 'valid': not bad, 'invalid_rows': len(bad), 'invalid_reasons': dict(reasons)}
+
+
 def analyze(rows, resamples=RESAMPLES):
+    if len({r.get('_file') for r in rows}) > 1:
+        raise Refused(['a formal analysis takes exactly one session CSV: launch-major order cannot be verified '
+                       'across files'])
     typed = validate(rows)
     by_config = defaultdict(list)
     for t in typed:
@@ -486,13 +596,26 @@ def analyze(rows, resamples=RESAMPLES):
         raise Refused([f'missing gate configuration: {m}' for m in missing])
     report = {'preregistered': resamples == RESAMPLES, 'resamples': resamples, 'threshold': THRESHOLD,
               'decision_quantiles': list(decision_quantiles()), 'configs': {}, 'supplementary': {}}
+
+    # Invalid runs are excluded from every statistic (PLAN.md section 7; results/README.md). If any gate
+    # configuration is invalid, nothing is scored: no gate, historical or statistical conclusion.
+    diag = {key: diagnostics(key, rs) for key, rs in by_config.items()}
+    if not all(diag[k]['valid'] for k in gate):
+        report['configs'] = {key_str(k): diag[k] for k in gate}
+        report['supplementary'] = {key_str(k): diag[k] for k in sorted(set(by_config) - set(gate))}
+        report['kernels'] = {kernel: {'valid': all(diag[k]['valid'] for k in gate if k[0] == kernel)}
+                             for kernel in ('k1', 'k2')}
+        report.update({'outcome': 'invalid', 'gate': 'no conclusion', 'historical_rule_outcome': 'no conclusion',
+                       'statistical_interpretation': 'no conclusion (invalid data)'})
+        return report
     for key in gate:
         report['configs'][key_str(key)] = analyze_config(key, by_config[key], resamples)
     for key in sorted(set(by_config) - set(gate)):
-        blocks = timed_blocks(by_config[key])
-        report['supplementary'][key_str(key)] = {
-            'valid': all(t['valid'] == 1 for t in by_config[key]),
-            'rho': {f'{x}/{y}': ratio(blocks, x, y) for x, y in (('B', 'A'), ('B', 'A+'), ('A+', 'A'))}}
+        entry = diag[key]
+        if entry['valid']:  # invalid supplementary runs get diagnostics only
+            blocks = timed_blocks(by_config[key])
+            entry = dict(entry, rho={f'{x}/{y}': ratio(blocks, x, y) for x, y in (('B', 'A'), ('B', 'A+'), ('A+', 'A'))})
+        report['supplementary'][key_str(key)] = entry
 
     kernels = {}
     for kernel in ('k1', 'k2'):
@@ -514,9 +637,7 @@ def analyze(rows, resamples=RESAMPLES):
                            'widest_interval': widest, 'valid': all(c['valid'] for c in cs),
                            'statistical_interpretation': reading}
     report['kernels'] = kernels
-    if not all(k['valid'] for k in kernels.values()):
-        outcome = 'invalid'
-    elif any(k['pass'] for k in kernels.values()):
+    if any(k['pass'] for k in kernels.values()):
         outcome = 'success'
     elif any(k['widest_interval'] > MAX_WIDTH for k in kernels.values()):
         outcome = 'inconclusive'
@@ -530,9 +651,7 @@ def analyze(rows, resamples=RESAMPLES):
     # at most 0.10 wide); it does not by itself show that a >= 10 % improvement is absent. That needs
     # a decision interval lying wholly above 0.90 ("improvement excluded") for every kernel.
     readings = [k['statistical_interpretation'] for k in kernels.values()]
-    if outcome == 'invalid':
-        report['statistical_interpretation'] = 'no conclusion (invalid data)'
-    elif 'improvement supported' in readings:
+    if 'improvement supported' in readings:
         report['statistical_interpretation'] = 'improvement supported'
     elif all(r == 'improvement excluded' for r in readings):
         report['statistical_interpretation'] = 'improvement excluded'
@@ -554,7 +673,7 @@ def main(argv=None):
             validate(rows)
             print(f'valid: {len(rows)} rows')
             return 0
-        report = analyze(rows, args.resamples)
+        report = analyze(rows, args.resamples)  # refuses more than one CSV
     except Refused as e:
         for p in e.problems:
             print(f'refused: {p}', file=sys.stderr)
@@ -570,7 +689,10 @@ def main(argv=None):
           f'{report["historical_rule_outcome"]}; preregistered settings: {report["preregistered"]})')
     print(f'statistical interpretation (separate from the gate): {report["statistical_interpretation"]}')
     for k, v in report['kernels'].items():
-        print(f'  {k}: pass={v["pass"]} historical={v["historical_pass"]} valid={v["valid"]} '
+        if 'pass' not in v:  # invalid gate: nothing was scored
+            print(f'  {k}: valid={v["valid"]} (not scored)')
+            continue
+        print(f'  {k}: pass={v["pass"]} historical={v["historical_pass"]} '
               f'widest interval={v["widest_interval"]:.4f} reading={v["statistical_interpretation"]}')
     return 0
 

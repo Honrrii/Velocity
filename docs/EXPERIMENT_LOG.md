@@ -83,3 +83,9 @@ Use one entry per run with: experiment ID, commit hash, environment/toolchain, d
 - `analyze.py` now refuses rows whose accounting fields do not match the independent formulas or their stated reasons, any timing seed other than 1, and invalid numerics. It reports `gate` and `statistical_interpretation` separately. All of this was checked on synthetic data only.
 - `run_formal.py --dry-run` on the 2026-12-05 container (2 vCPU, about 7.9 GB available, load about 0.2): every environment check passed except "ADR-0003 accepted" (status Proposed) and "git tree clean" (uncommitted edits at the time). A formal invocation was refused (exit 2) and created no evidence directory.
 
+## 2026-12-05 — analysis hardening after the review of PR #4 revision 3 (synthetic data only; **no measurements**)
+
+- Five malformed-input cases reported by a reviewer were reproduced against `analyze.py` at the then-current head. Four returned `success`; one returned `invalid` with historical `pass`.
+- After the fixes, the same inputs are refused (malformed build metadata, reversed rows, malformed quoting) or reported correctly: the invalid run gives *no conclusion* everywhere; the 9.1e307 / 8.9e307 times give ρ ≈ 0.978 and the gate is not met.
+- Command: `V001_REQUIRE_VALGRIND=1 python -m unittest discover -s tests` → 162 passed.
+

@@ -33,6 +33,7 @@
     - CI installs Valgrind, cannot skip its test, and runs a full memcheck job (owner-approved);
     - `run_formal.py` and `results/CHECKLIST.md` are prepared, not executed; the runner refuses until ADR-0003 is Accepted and an authorization note is given.
     - Slice (3) waits for the owner's final authorization.
+  - *Revision 2026-12-05 (agent, applying a review of revision 3):* `analyze.py` hardened against five reproduced malformed-input cases: build metadata format, row order as written (launch-major, one CSV), no scoring of invalid gates, overflow-safe medians with finite-ratio checks, and strict CSV parsing. 16 regression tests added.
 - [ ] **V-005 (P1):** Add an equivalent Rust baseline. **Acceptance:** output compatibility under documented numerical rules, reproducible optimized build and test commands.
 
 ## Phase 1 — Compiler feasibility

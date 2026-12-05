@@ -403,8 +403,8 @@ class Pr4ReviewTests(unittest.TestCase):
         spec.loader.exec_module(an)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'raw.csv'
-            for kernel in (['k1', '--radius', 2], ['k2']):
-                for launch in (0, 1, 2):
+            for launch in (0, 1, 2):  # launch-major, as the formal runner writes
+                for kernel in (['k1', '--radius', 2], ['k2']):
                     proc = run_bin(binary(COMPILERS[0]), 'time', *kernel, '--shape', '14x15', '--versions', 'A,A+,B',
                                    '--csv', path, '--launch', launch)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
