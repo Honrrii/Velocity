@@ -51,6 +51,7 @@
 
 ## Found during runs (unprioritised; owner to triage)
 
+- *(2026-12-05, V-004)* CI's `ubuntu-latest` now uses g++ 15.2.0 and clang 21.1.8, not the RQ1 gate compilers (g++ 13, clang 18). The formal runner checks the gate toolchain itself. If the owner wants CI to cover the gate compilers too, pinning `runs-on: ubuntu-24.04` (or installing `g++-13` and `clang-18`) is a workflow change for the owner to decide.
 - *(2026-12-04, V-004)* **A++** (A+ with temporaries reused across calls, removing allocation and page-fault cost): deferred by the owner as a future supplementary experiment, outside the RQ1 gate. The "uncounted" variant is implemented in PR #4 (supplementary only).
 - *(2026-12-04, V-004 review item 5; **done 2026-12-05**, approved by the owner)* Correctness-only CI step: `valgrind` installed; `memcheck.sh` on the primary g++ and clang++ `v001_harness` builds. MSan would need a runtime and an MSan-instrumented C++ standard library; not proposed.
 - *(2026-12-04, V-004)* Code-alignment sensitivity between the three kernel translation units is unmitigated beyond using two compilers. A later check could re-run with `-falign-functions=64` or a link-order permutation, reported only.

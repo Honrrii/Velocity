@@ -46,6 +46,7 @@ Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 aft
 - **[H]** For any fusion-based hand-tuned version with a rolling buffer, peak temporary bytes are fixed by design. Both preselected RQ1 kernels meet the 20 % memory criterion analytically (K1 at M: 16,744,448 → 40,880 bytes; K2 at M: 33,505,296 → 24,552 bytes). Runtime is the informative RQ1 measurement.
 - **[L]** Version A's measured peak live temporary bytes (counting allocator) equal the PLAN.md section 3 formulas at S, M, L and N for both kernels and both compilers (2026-12-04). This confirms the accounting, not any runtime effect.
 - **[L]** A, A+ and B give bit-identical outputs, equal to the reference, at all small, boundary and non-square shapes, at S, M, L and N, with NaN/Inf and the k = 4097 window, with both compilers. Their measured peaks equal the formulas: at M, K1 r = 2 is 16,744,448 bytes for A and A+ and 40,880 for B; K2 is 33,505,296 and 24,552 (2026-12-04). Correctness and accounting only; nothing about speed.
+- **[L]** CI (`ubuntu-latest`, observed 2026-12-05) builds and checks with g++ 15.2.0, clang 21.1.8 and Valgrind 3.26.0, not the gate compilers (g++ 13.3.0, clang 18.1.3), so its correctness checks complement, and do not replace, the checks the formal runner makes with the gate toolchain. All tests and memcheck passed there too.
 - **[L]** Cloud hardware differs between sessions (2.30 GHz Xeon on 2026-11-25, 2.10 GHz Xeon with AVX-512 and 260 MiB L3 on 2026-12-02). A/B comparisons must stay within one session.
 
 ## Next recommended task
