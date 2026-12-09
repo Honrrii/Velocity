@@ -106,13 +106,13 @@ If none of these confirms it, report the item as unverified and do not redo it.
   - what Henry or Petra must approve.
 - **Required checks:** on the PR's current head commit, all three conditions below hold.
   - Both `structure-checks` and `memcheck` (from `.github/workflows/ci.yml`) are present.
-  - Every check run on that commit, including repeat runs of those two (CI runs once for the push and once for the PR), is `completed` with conclusion `success`.
+  - Every check run on that commit is `completed` with conclusion `success`. This includes repeat runs of those two (CI runs once for the push and once for the PR) and earlier attempts that were re-run: a failed run followed by a successful re-run still fails this condition.
   - Any checks that branch protection later names for the base branch are also present and successful.
 
-  A missing check, or one that is queued, in progress, skipped, neutral, cancelled, timed out or failed, keeps the PR in draft. This command prints `true` only when the first two conditions hold:
+  A missing check, or one that is queued, in progress, skipped, neutral, cancelled, timed out or failed, keeps the PR in draft. This command prints `true` only when the first two conditions hold. It asks for `filter=all`, because the default (`latest`) silently drops earlier attempts. It also prints `false` when `total_count` exceeds the runs returned, because a truncated response is not evidence:
 
   ```sh
-  gh api "repos/Honrrii/Velocity/commits/<head-sha>/check-runs?per_page=100" --jq '(.check_runs | map(.name)) as $n | ((["structure-checks","memcheck"] - $n) | length == 0) and all(.check_runs[]; .status == "completed" and .conclusion == "success")'
+  gh api "repos/Honrrii/Velocity/commits/<head-sha>/check-runs?filter=all&per_page=100" --jq '(.check_runs | map(.name)) as $n | (.total_count == (.check_runs | length)) and ((["structure-checks","memcheck"] - $n) | length == 0) and all(.check_runs[]; .status == "completed" and .conclusion == "success")'
   ```
 - **Acceptance checks:** on the PR's head commit, all of the following pass:
   - the backlog item's acceptance criteria for this slice;
@@ -122,7 +122,7 @@ If none of these confirms it, report the item as unverified and do not redo it.
 - After that, Petra or Henry reviews, and only they merge. A ready PR still counts as the one open Claude PR.
 - GitHub GraphQL is blocked in cloud sessions, so `gh pr …` commands fail there. Use REST:
   - open PRs: `gh api 'repos/Honrrii/Velocity/pulls?state=open'`;
-  - checks: `gh api repos/Honrrii/Velocity/commits/<sha>/check-runs`;
+  - checks: `gh api "repos/Honrrii/Velocity/commits/<sha>/check-runs?filter=all&per_page=100"` (use the command above to decide readiness);
   - draft PR: `gh api repos/Honrrii/Velocity/pulls -f title=… -f head=<branch> -f base=petra/velocity-integration -f body=… -F draft=true`;
   - ready for review or back to draft: the session's REST route for `ready_for_review` / `convert_to_draft`.
 - If PR creation fails, give the branch, the commit and manual instructions. Never claim a PR exists when it does not.

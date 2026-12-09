@@ -88,6 +88,10 @@ Updated: 2026-12-08 (`CLAUDE.md` is now the single source of truth for roles, ta
     2. Squash or rebase merges: file existence is no longer evidence. Instead the run checks the merge commit, `git cherry`, a reverse-applied diff, or a rerun of the acceptance check on the destination. The reverse-apply command was checked with PR #5's diff: it applies on integration and is refused on `main`.
     3. Precedence: Henry's direct, explicit instructions in the session win; `CLAUDE.md` is the default for scheduled runs and for every other source.
     - The PR was converted back to draft before the push. The live schedule and all project holds are unchanged.
+  - Revision 2026-12-09, second fix (Henry's request): the required-checks command now asks for `filter=all&per_page=100` and prints `false` if `total_count` exceeds the runs returned. Both checks must still be present and every returned run must be `completed`/`success`. The `jq` expression extracted from `CLAUDE.md` gave these results:
+    - `false` for a truncated response (4 of 5 returned), a failed earlier run followed by a successful re-run, a missing `memcheck` and a queued run;
+    - `true` for a complete, all-passing response;
+    - live on `7d73e02` with `filter=all`, `total_count` 4 = 4 returned, so `true`; with `per_page=1`, the truncated response gave `false`.
 
 ## Earlier agent runs
 
