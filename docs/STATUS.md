@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 after the owner's second review: analysis safeguards, Valgrind in CI, formal runner prepared; no benchmarks; ADR-0003 still Proposed; V-001b still blocked on source access)
+Updated: 2026-12-08 (`CLAUDE.md` is now the single source of truth for roles, task selection, PR scope and review handoff, in a docs-only PR; PR #5's integration-branch policy is merged into integration; V-004 slices 1–2 are in integration, not `main`; no benchmarks; ADR-0003 still Proposed; V-001b still blocked on source access)
 
 ## Verified completed
 
@@ -10,6 +10,8 @@ Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 aft
 - `V-001` research matrix (`docs/RESEARCH_MATRIX.md`) merged to `main` via PR #1 (merge commit `1912b23`). The backlog checkbox is the owner's to tick after verification.
 - `V-002` experiment plan (`experiments/V-001/PLAN.md`, `experiments/V-001/reference.py`, ADR-0002 *Proposed*) merged to `main` via PR #2 (merge commit `831b56d`). The backlog checkbox is the owner's to tick; ADR-0002 is still *Proposed*.
 - `V-003` C++ harness with version A (`experiments/V-001/harness/`) merged to `main` via PR #3 (merge commit `cbf6165`), after the owner's 8-item review. The backlog checkbox is the owner's to tick.
+
+- **Landing states (verified 2026-12-08):** V-001, V-002 and V-003 are in `main`. V-004 slices 1–2 (PR #4's head `81b1968`) and the PR #5 integration-branch policy (`8d9c66e`) are in `petra/velocity-integration`, not `main`. The full table is in `tasks/BACKLOG.md`; `CLAUDE.md` § "Task selection" defines the states.
 
 ## In progress (awaiting owner review; not merged)
 
@@ -51,11 +53,16 @@ Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 aft
 
 ## Next recommended task
 
+- Review and merge the docs-only `CLAUDE.md` source-of-truth PR (2026-12-08). While it is open, it is the one open Claude PR, so scheduled runs pause on it.
+- After that, the next scheduled run will find **no unambiguously actionable item**: V-001b is blocked, V-004 slice 3 waits for Henry, V-005 is held (owner direction 2026-12-04), and whether Phase 1 (V-006) may start before RQ1 is undecided. It will report this rather than guess, unless Henry lifts the V-005 hold or opens V-006.
 - Owner's final review of PR #4 revision 3, acceptance (or not) of ADR-0003, and merge. Then, only with the owner's authorization, the formal run: `python experiments/V-001/run_formal.py --label <label> --authorize "<note>"` on a quiet machine, following `experiments/V-001/results/CHECKLIST.md`.
 - V-001b resumes once the owner unblocks source access (see backlog).
 
 ## Open decisions for the human owner
 
+- Approve the 2026-12-08 `CLAUDE.md` rules: one open Claude PR at a time, landing-state verification before choosing work, one verifiable outcome per PR, and draft → ready only after the required and acceptance checks pass.
+- Whether the V-005 hold ("Do not start V-005", 2026-12-04) still applies, and whether Phase 1 (V-006) may start before the RQ1 result.
+- The live scheduled-task prompt still restates rules that now live in `CLAUDE.md`. Shorten it to point here once this PR is merged; it was deliberately not edited yet.
 - Accept, modify or reject ADR-0001 and ADR-0002 (both Proposed).
 - RQ1 scoring rule: **settled by the owner 2026-12-03** (runtime criterion on at least one kernel; memory reported for both). Still to confirm: the agent-proposed falsified/inconclusive split in PLAN.md section 7.
 - Confirm K2 as the second preselected kernel, and the conservative gate (both M and L, both compilers).
@@ -65,6 +72,28 @@ Updated: 2026-12-05 (V-003 merged as PR #3; V-004 in draft PR #4, revision 3 aft
 - ADR-0003 revision 3 (Proposed): final acceptance and formal-run authorization. Its methodology was approved in principle on 2026-12-05. Still open: keep or rename the falsified/inconclusive gate labels, now that the statistical interpretation is reported alongside them.
 
 ## Last agent run
+
+- 2026-12-08, attended Claude Code session (Henry's request: one docs-only PR; no implementation task started).
+  - Earlier that day the scheduled run paused on PR #5, which was then merged into integration (`8d9c66e`, by the `Honrrii` account). PR #4's head `81b1968` is still included in integration (compare `behind`, `ahead_by` 0; `merge-base --is-ancestor` OK), and no other Claude PR was open.
+  - `CLAUDE.md` restructured as the single source of truth:
+    - roles: Claude never merges; Petra may merge reviewed PRs into integration after the required checks pass; Henry alone controls `main`, ADR acceptance and formal benchmarks;
+    - one open Claude PR at a time, with the PR #4 exception unchanged in substance;
+    - landing-state verification (done / in main / in integration / in review / blocked / held / actionable) before choosing work, with commands;
+    - one verifiable outcome per PR;
+    - draft → ready only after the required and acceptance checks pass.
+  - `AUTOMATION_PROMPT.md`, `tasks/BACKLOG.md` and `README.md` now point to `CLAUDE.md` instead of restating rules. The backlog has a verified landing-state snapshot.
+  - Tests: `python -m unittest discover -s tests -v` → 162 tests, all passed, none skipped. Docs only; no code, workflow, schedule or settings changes.
+  - Revision 2026-12-09 (Henry's review of PR #6, three fixes to `CLAUDE.md`):
+    1. Required checks: `structure-checks` and `memcheck` must both be present and successful on the current head. Missing or pending keeps the PR in draft. A `jq` command that prints `true` only then was checked against the live head `15c0f56` and against synthetic missing, pending and skipped cases.
+    2. Squash or rebase merges: file existence is no longer evidence. Instead the run checks the merge commit, `git cherry`, a reverse-applied diff, or a rerun of the acceptance check on the destination. The reverse-apply command was checked with PR #5's diff: it applies on integration and is refused on `main`.
+    3. Precedence: Henry's direct, explicit instructions in the session win; `CLAUDE.md` is the default for scheduled runs and for every other source.
+    - The PR was converted back to draft before the push. The live schedule and all project holds are unchanged.
+  - Revision 2026-12-09, second fix (Henry's request): the required-checks command now asks for `filter=all&per_page=100` and prints `false` if `total_count` exceeds the runs returned. Both checks must still be present and every returned run must be `completed`/`success`. The `jq` expression extracted from `CLAUDE.md` gave these results:
+    - `false` for a truncated response (4 of 5 returned), a failed earlier run followed by a successful re-run, a missing `memcheck` and a queued run;
+    - `true` for a complete, all-passing response;
+    - live on `7d73e02` with `filter=all`, `total_count` 4 = 4 returned, so `true`; with `per_page=1`, the truncated response gave `false`.
+
+## Earlier agent runs
 
 - 2026-12-05, Claude Code session (review of PR #4 revision 3: five ways malformed input could still reach `success`; no benchmarks, no V-005, ADR-0003 left Proposed).
   - All five reproduced first:
