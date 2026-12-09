@@ -83,6 +83,11 @@ Updated: 2026-12-08 (`CLAUDE.md` is now the single source of truth for roles, ta
     - draft → ready only after the required and acceptance checks pass.
   - `AUTOMATION_PROMPT.md`, `tasks/BACKLOG.md` and `README.md` now point to `CLAUDE.md` instead of restating rules. The backlog has a verified landing-state snapshot.
   - Tests: `python -m unittest discover -s tests -v` → 162 tests, all passed, none skipped. Docs only; no code, workflow, schedule or settings changes.
+  - Revision 2026-12-09 (Henry's review of PR #6, three fixes to `CLAUDE.md`):
+    1. Required checks: `structure-checks` and `memcheck` must both be present and successful on the current head. Missing or pending keeps the PR in draft. A `jq` command that prints `true` only then was checked against the live head `15c0f56` and against synthetic missing, pending and skipped cases.
+    2. Squash or rebase merges: file existence is no longer evidence. Instead the run checks the merge commit, `git cherry`, a reverse-applied diff, or a rerun of the acceptance check on the destination. The reverse-apply command was checked with PR #5's diff: it applies on integration and is refused on `main`.
+    3. Precedence: Henry's direct, explicit instructions in the session win; `CLAUDE.md` is the default for scheduled runs and for every other source.
+    - The PR was converted back to draft before the push. The live schedule and all project holds are unchanged.
 
 ## Earlier agent runs
 
