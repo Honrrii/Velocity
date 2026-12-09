@@ -1,6 +1,20 @@
 # Project Velocity prioritized backlog
 
-**Rule:** One bounded task per agent run. A checkbox is checked only after a human merges and validates the work. Any open agent draft PR blocks starting a new one.
+**Rules:** see `CLAUDE.md`. It defines task selection (including landing states), PR scope and review handoff. This file holds the items, their progress notes and owner directions. Only Henry ticks a checkbox. An unchecked box does not mean the work is missing; check its landing state before choosing work.
+
+## Landing state (snapshot, verified 2026-12-08; every run re-verifies per `CLAUDE.md`)
+
+| Item | State | Evidence |
+| --- | --- | --- |
+| V-001 | in main | PR #1 merged (`1912b23`); head `4b29d7f` reachable from `main` |
+| V-001b | blocked | source access to `modular/modular` (see item below) |
+| V-002 | in main | PR #2 merged (`831b56d`); head `3bb722d` reachable from `main` |
+| V-003 | in main | PR #3 merged (`cbf6165`); head `07207c7` reachable from `main` |
+| V-004 slices 1–2 | in integration | PR #4 head `81b1968` reachable from integration, not from `main`; PR #4 (→ `main`) still open, under the `CLAUDE.md` exception |
+| V-004 slice 3 (formal run) | blocked | needs Henry's acceptance of ADR-0003 and formal-run authorization |
+| V-005 | held | owner direction 2026-12-04 "Do not start V-005" (under V-004); Henry to confirm whether it still applies |
+| V-006 – V-013 | not started; not clearly actionable | The V-002 owner proposal says to "proceed past RQ1" only on its result, and RQ1 is still pending (V-004 slice 3). V-006 also needs Henry's design approval before major implementation. Until Henry says whether Phase 1 may start before RQ1, a run treats this as ambiguous and reports it. |
+| ops: integration-branch policy | in integration | PR #5 merged into integration (`8d9c66e`); not in `main` |
 
 ## Phase 0 — Evidence and comparison
 

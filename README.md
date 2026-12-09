@@ -6,15 +6,14 @@ Velocity explores whether a native compiled language can express numerical/data-
 
 ## Working model
 
-- **Owner:** Human project owner approves architecture changes, external integrations, and merges.
-- **Implementer:** Claude Code proposes bounded research/code/test changes as draft pull requests.
+- **Roles:** Henry (owner) controls `main`, ADR acceptance and formal benchmarks; Petra may merge reviewed PRs into `petra/velocity-integration` after required checks pass; Claude Code proposes bounded changes as pull requests and never merges. `CLAUDE.md` is the source of truth for these roles, task selection, PR scope and review handoff.
 - **Source of truth:** This repository, not a chat transcript.
 - **First research hypothesis:** Joint planning of computation dependencies, buffer lifetimes, and scheduling may improve selected numerical pipelines relative to specified baselines.
 - **Near-term CPU target:** x86-64. LLVM/MLIR are candidates, not irrevocable commitments.
 
 ## For a new Claude Code session
 
-Read `CLAUDE.md`, `docs/CHARTER.md`, `docs/STATUS.md`, `docs/decisions/0001-memory-aware-execution-planning.md`, and `tasks/BACKLOG.md` in that order. Follow `AUTOMATION_PROMPT.md` when running on a schedule.
+Start with `CLAUDE.md`; its "Start of every run" section lists what to read and in which order. `AUTOMATION_PROMPT.md` is a scheduled-run checklist that points back to it.
 
 ## Run basic checks
 
