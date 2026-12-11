@@ -1,6 +1,6 @@
 # Project Velocity — status
 
-Updated: 2026-12-08 (`CLAUDE.md` is now the single source of truth for roles, task selection, PR scope and review handoff, in a docs-only PR; PR #5's integration-branch policy is merged into integration; V-004 slices 1–2 are in integration, not `main`; no benchmarks; ADR-0003 still Proposed; V-001b still blocked on source access)
+Updated: 2026-12-11 (V-001b pinned source note in integration; PRs #5 and #6 landed in integration; PR #4 stays draft against main; no formal benchmarks)
 
 ## Verified completed
 
@@ -39,12 +39,12 @@ Updated: 2026-12-08 (`CLAUDE.md` is now the single source of truth for roles, ta
 
 ## Blocked
 
-- `V-001b` (Mojo/MLIR source-level novelty check). Scheduled runs cannot pin a commit, file and line in `modular/modular`: GitHub tree pages are robots-blocked for the web-fetch tool, URLs not returned by search need a live approval that an unattended run cannot get, and this session's GitHub access is scoped to the Velocity repository only. No MLIR sources or tools are installed locally, and CLAUDE.md forbids unreviewed installs. Found so far: the `modular/modular` README lists the Mojo compiler under `/Mojo` "(since August 2026)"; a secondary diagram site lists `Mojo/lib/Compiler/Pipeline/Pipeline.cpp`. Neither is pinned to a commit. See the backlog for the smallest next action.
+- Formal V-004 requires Henry’s acceptance of ADR-0003 and authorization to run. V-005 stays held and the start of Phase 1 remains undecided.
 
 ## Key findings to carry forward
 
 - Halide and Futhark are the closest prior art (see the matrix). Velocity should not claim novelty for joint fusion/storage scheduling or uniqueness-based reuse as such.
-- MLIR's `-one-shot-bufferize` already analyzes in-place buffer reuse (matrix R30). Whether ownership reaches plan selection in Mojo or MLIR is still open (V-001b).
+- V-001b now pins Mojo's ownership-aware argument lowering and inspected stack reuse, plus MLIR's in-place decision and its downstream ownership-based deallocation. See matrix §3.6 and G2/G3. The two upstream fixtures were read, not run; neither proves whole-pipeline novelty.
 - **[H]** For any fusion-based hand-tuned version with a rolling buffer, peak temporary bytes are fixed by design. Both preselected RQ1 kernels meet the 20 % memory criterion analytically (K1 at M: 16,744,448 → 40,880 bytes; K2 at M: 33,505,296 → 24,552 bytes). Runtime is the informative RQ1 measurement.
 - **[L]** Version A's measured peak live temporary bytes (counting allocator) equal the PLAN.md section 3 formulas at S, M, L and N for both kernels and both compilers (2026-12-04). This confirms the accounting, not any runtime effect.
 - **[L]** A, A+ and B give bit-identical outputs, equal to the reference, at all small, boundary and non-square shapes, at S, M, L and N, with NaN/Inf and the k = 4097 window, with both compilers. Their measured peaks equal the formulas: at M, K1 r = 2 is 16,744,448 bytes for A and A+ and 40,880 for B; K2 is 33,505,296 and 24,552 (2026-12-04). Correctness and accounting only; nothing about speed.
@@ -53,25 +53,23 @@ Updated: 2026-12-08 (`CLAUDE.md` is now the single source of truth for roles, ta
 
 ## Next recommended task
 
-- Review and merge the docs-only `CLAUDE.md` source-of-truth PR (2026-12-08). While it is open, it is the one open Claude PR, so scheduled runs pause on it.
-- After that, the next scheduled run will find **no unambiguously actionable item**: V-001b is blocked, V-004 slice 3 waits for Henry, V-005 is held (owner direction 2026-12-04), and whether Phase 1 (V-006) may start before RQ1 is undecided. It will report this rather than guess, unless Henry lifts the V-005 hold or opens V-006.
+- PR #6 landed in integration (`fa439af`); the V-001b source note is now there too. The next experimental step remains owner-gated.
 - Owner's final review of PR #4 revision 3, acceptance (or not) of ADR-0003, and merge. Then, only with the owner's authorization, the formal run: `python experiments/V-001/run_formal.py --label <label> --authorize "<note>"` on a quiet machine, following `experiments/V-001/results/CHECKLIST.md`.
-- V-001b resumes once the owner unblocks source access (see backlog).
 
 ## Open decisions for the human owner
 
-- Approve the 2026-12-08 `CLAUDE.md` rules: one open Claude PR at a time, landing-state verification before choosing work, one verifiable outcome per PR, and draft → ready only after the required and acceptance checks pass.
 - Whether the V-005 hold ("Do not start V-005", 2026-12-04) still applies, and whether Phase 1 (V-006) may start before the RQ1 result.
-- The live scheduled-task prompt still restates rules that now live in `CLAUDE.md`. Shorten it to point here once this PR is merged; it was deliberately not edited yet.
+- The live scheduled-task prompt still restates rules that now live in `CLAUDE.md`. If it still duplicates the repo rules, Henry can shorten it to point to `CLAUDE.md`; this change does not edit the live schedule.
 - Accept, modify or reject ADR-0001 and ADR-0002 (both Proposed).
 - RQ1 scoring rule: **settled by the owner 2026-12-03** (runtime criterion on at least one kernel; memory reported for both). Still to confirm: the agent-proposed falsified/inconclusive split in PLAN.md section 7.
 - Confirm K2 as the second preselected kernel, and the conservative gate (both M and L, both compilers).
-- How to unblock V-001b: attach `modular/modular` read-only to the scheduled task's repository scope (or approve a pinned shallow clone), or run V-001b in an attended session where web-fetch approvals can be granted.
 - Whether Halide and/or Futhark may be installed as specialist baselines (new dependencies need approval).
 - V-003 version A loop structure: **approved by the owner 2026-12-04** (PR #3 review).
 - ADR-0003 revision 3 (Proposed): final acceptance and formal-run authorization. Its methodology was approved in principle on 2026-12-05. Still open: keep or rename the falsified/inconclusive gate labels, now that the statistical interpretation is reported alongside them.
 
 ## Last agent run
+
+- 2026-12-11, Petra: verified the pinned Mojo and MLIR source paths and added the V-001b source note to integration. No benchmark, ADR, protocol, or `main` change.
 
 - 2026-12-08, attended Claude Code session (Henry's request: one docs-only PR; no implementation task started).
   - Earlier that day the scheduled run paused on PR #5, which was then merged into integration (`8d9c66e`, by the `Honrrii` account). PR #4's head `81b1968` is still included in integration (compare `behind`, `ahead_by` 0; `merge-base --is-ancestor` OK), and no other Claude PR was open.

@@ -46,3 +46,8 @@ Every finding should include date, citation/link or reproducible local evidence,
 - **Owner decision (not a measurement):** RQ1 succeeds only if at least one preselected kernel shows ≥ 10 % lower runtime beyond noise. Memory savings are reported for both kernels but do not pass RQ1 alone. This supersedes the 2026-11-30 "or" threshold for RQ1 and the 2026-12-02 open question.
 - **Proposed (agent):** when no kernel passes, report RQ1 as falsified if all runtime results are conclusive, or as inconclusive if any non-passing result's CI is wider than 0.10.
 
+## 2026-12-11 — V-001b pinned source review (Petra)
+
+- **Evidence [C]:** See matrix §3.6 and G2/G3 ([R31/R32]) for exact commits, file/line links and upstream examples. Mojo’s inspected stack-reuse path checks value equivalence and dominance, while argument lowering separately uses ownership conventions. MLIR’s One-Shot in-place decision checks writability and read-after-write conflicts; ownership-based deallocation is downstream.
+- **Limit:** This is source inspection and upstream test expectations, not a local fixture run, benchmark, or novelty determination. The exact effect of ownership on whole-pipeline choices stays open.
+- **Next experiment:** Once authorized, compare joint versus phase-ordered choices on a named workload, then rerun with ownership facts withheld while keeping other inputs fixed (RQ2/RQ3).
