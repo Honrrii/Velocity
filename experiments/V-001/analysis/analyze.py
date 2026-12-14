@@ -6,7 +6,7 @@ Written and tested on synthetic data **before** any formal measurement
 (owner review of PR #4, item 6). Standard library only.
 
 Usage:
-    python experiments/V-001/analysis/analyze.py RAW.csv [RAW2.csv ...] [--out report.json]
+    python experiments/V-001/analysis/analyze.py RAW.csv [--out report.json]
     python experiments/V-001/analysis/analyze.py --validate-only RAW.csv ...
 
 Exit status: 0 = analysis completed (the outcome is in the report, and may be
@@ -668,12 +668,14 @@ def main(argv=None):
     ap.add_argument('--validate-only', action='store_true', help='integrity and schedule checks only')
     args = ap.parse_args(argv)
     try:
+        if not args.validate_only and len(args.csv) != 1:
+            raise Refused(['a formal analysis takes exactly one session CSV'])
         rows = load_rows(args.csv)
         if args.validate_only:
             validate(rows)
             print(f'valid: {len(rows)} rows')
             return 0
-        report = analyze(rows, args.resamples)  # refuses more than one CSV
+        report = analyze(rows, args.resamples)
     except Refused as e:
         for p in e.problems:
             print(f'refused: {p}', file=sys.stderr)

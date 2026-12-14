@@ -11,6 +11,7 @@ import contextlib
 import csv
 import importlib.util
 import io
+import json
 import math
 import random
 import tempfile
@@ -520,6 +521,20 @@ class ReviewFindingsTests(unittest.TestCase):
                 code = an.main([str(first), str(second), '--resamples', str(RESAMPLES)])
         self.assertEqual(code, 2)
         self.assertIn('exactly one session CSV', err.getvalue())
+
+    def test_analysis_refuses_header_only_extra_csv(self):
+        with tempfile.TemporaryDirectory() as d:
+            session = write(dataset(SUCCESS), d, 'session.csv')
+            extra = write([], d, 'header-only.csv')
+            out = Path(d) / 'report.json'
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = an.main([str(session), str(extra), '--resamples', str(RESAMPLES),
+                                '--out', str(out)])
+            self.assertEqual(code, 2)
+            self.assertIn('exactly one session CSV', stderr.getvalue())
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(json.loads(out.read_text())['outcome'], 'refused')
 
     # Finding 3: invalid runs are not scored
     def test_invalid_gate_is_not_scored(self):
